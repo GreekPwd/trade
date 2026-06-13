@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>A股交易体系模型</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23111419'/%3E%3Cpath d='M14 43L26 28L36 35L50 18' stroke='%23ff6d42' stroke-width='5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="topbar">
+        <div class="topbar-title">
+          <span class="topbar-kicker">TACTICAL WORKBENCH</span>
+          <strong>A股交易体系模型</strong>
+        </div>
+        <div class="topbar-metrics">
+          <div class="topbar-chip">
+            <span>市场模式</span>
+            <strong id="hero-mode-pill">均衡模式</strong>
+          </div>
+          <div class="topbar-chip">
+            <span>市场偏向</span>
+            <strong id="hero-bias-pill">板块轮动</strong>
+          </div>
+          <div class="topbar-chip">
+            <span>聚焦标的</span>
+            <strong id="hero-stock-pill">聚焦: 沪电股份</strong>
+          </div>
+          <div class="topbar-chip">
+            <span>最近提醒</span>
+            <strong id="topbar-alert-pill">暂无提醒</strong>
+          </div>
+        </div>
+      </header>
+
+      <main class="workspace-shell">
+        <aside class="workspace-sidebar" id="workspace-sidebar">
+          <button class="sidebar-toggle" id="sidebar-toggle" type="button">工作台导航</button>
+          <div class="sidebar-brand">
+            <p class="sidebar-kicker">RESEARCH BOARD</p>
+            <h1>技术优先工作台</h1>
+            <p>默认直达技术分析，低频模块通过导航进入，不再占满首屏。</p>
+          </div>
+          <nav class="workspace-nav" aria-label="工作台导航">
+            <button class="workspace-tab is-active" type="button" data-section="technical">
+              <span class="workspace-tab-icon">◎</span>
+              <span class="workspace-tab-copy">
+                <strong>技术分析</strong>
+                <small id="nav-technical-meta">默认主屏</small>
+              </span>
+              <span class="workspace-tab-badge" id="nav-technical-badge" hidden>0</span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="qmt">
+              <span class="workspace-tab-icon">◫</span>
+              <span class="workspace-tab-copy">
+                <strong>QMT持仓</strong>
+                <small id="nav-qmt-meta">0 只持仓</small>
+              </span>
+              <span class="workspace-tab-badge" id="nav-qmt-badge" hidden>0</span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="market">
+              <span class="workspace-tab-icon">≈</span>
+              <span class="workspace-tab-copy">
+                <strong>市场环境</strong>
+                <small id="nav-market-meta">均衡</small>
+              </span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="candidates">
+              <span class="workspace-tab-icon">▣</span>
+              <span class="workspace-tab-copy">
+                <strong>候选池</strong>
+                <small id="nav-candidates-meta">5 只候选</small>
+              </span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="risk">
+              <span class="workspace-tab-icon">△</span>
+              <span class="workspace-tab-copy">
+                <strong>仓位风控</strong>
+                <small id="nav-risk-meta">风险受控</small>
+              </span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="playbook">
+              <span class="workspace-tab-icon">☰</span>
+              <span class="workspace-tab-copy">
+                <strong>执行清单</strong>
+                <small id="nav-playbook-meta">纪律模块</small>
+              </span>
+            </button>
+          </nav>
+          <div class="sidebar-summary">
+            <div class="sidebar-stat">
+              <span>市场温度</span>
+              <strong id="hero-score">58.0</strong>
+            </div>
+            <div class="sidebar-stat">
+              <span>建议仓位</span>
+              <strong id="hero-position">0.0万</strong>
+            </div>
+            <div class="sidebar-stat">
+              <span>交易节奏</span>
+              <strong id="hero-rhythm">轮动博弈</strong>
+            </div>
+          </div>
+        </aside>
+
+        <section class="workspace-main">
+          <section class="workspace-panel is-active" data-panel="technical" id="analysis">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">01</p>
+                <h2>技术分析工作台</h2>
+                <p>默认把注意力放在一只股票的图表、技术结论和操作动作上，配置与辅助信息退到次级轨道。</p>
+              </div>
+            </div>
+            <div class="technical-workspace">
+              <div class="technical-toolbar">
+                <div class="research-controls-panel research-toolbar-panel">
+                  <div class="table-head">
+                    <strong>个股研究台</strong>
+                    <span id="research-status">支持输入代码、名称或导入列表</span>
+                  </div>
+                  <div class="research-form research-toolbar-form">
+                    <div class="research-search-group">
+                      <label for="stock-query">A股代码 / 名称</label>
+                      <div class="research-input-row">
+                        <input id="stock-query" type="text" placeholder="例如 600519 或 贵州茅台">
+                        <div class="research-inline-actions">
+                          <button id="stock-analyze-button" type="button">分析个股</button>
+                          <label class="file-button" for="stock-import">导入观察列表</label>
+                          <input id="stock-import" type="file" accept=".txt,.csv" hidden>
+                          <button id="qmt-load-button" type="button">加载 QMT 持仓</button>
+                          <button id="stock-reset-button" type="button">返回样例池</button>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="research-feedback" id="research-feedback">当前技术分析面板默认展示候选池中的已选个股。</div>
+                  <div class="suggestion-list" id="stock-suggestions"></div>
+                </div>
+
+                <div class="technical-mini-metrics">
+                  <div class="mini-metric-card">
+                    <span>技术状态</span>
+                    <strong id="analysis-trend-state">多头趋势</strong>
+                  </div>
+                  <div class="mini-metric-card">
+                    <span>技术分</span>
+                    <strong id="analysis-technical-score">85.0</strong>
+                  </div>
+                  <div class="mini-metric-card">
+                    <span>买卖比</span>
+                    <strong id="analysis-reward-multiple">1.80R</strong>
+                  </div>
+                </div>
+              </div>
+
+              <div class="technical-layout">
+                <div class="technical-primary">
+                <div class="analysis-chart-panel">
+                  <div class="table-head">
+                    <strong id="analysis-stock-name">沪电股份 技术图谱</strong>
+                    <span id="analysis-asof">策略级解读</span>
+                  </div>
+                  <div class="analysis-metric-grid compact-metrics">
+                    <div>
+                      <span class="signal-label">收盘价</span>
+                      <strong id="analysis-close">32.60 元</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">RSI</span>
+                      <strong id="analysis-rsi">61.3</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">ATR</span>
+                      <strong id="analysis-atr">0.92</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">量能比</span>
+                      <strong id="analysis-volume-ratio">1.18</strong>
+                    </div>
+                  </div>
+                  <div class="chart-shell">
+                    <div class="chart-frame" id="analysis-chart"></div>
+                  </div>
+                </div>
+
+                <div class="analysis-detail-panel analysis-decision-panel">
+                  <div class="analysis-columns analysis-decision-grid">
+                    <div>
+                      <h3>选股原因</h3>
+                      <ul id="analysis-reasons"></ul>
+                    </div>
+                    <div>
+                      <h3>买卖点与风控</h3>
+                      <ul id="analysis-levels"></ul>
+                    </div>
+                  </div>
+                  <div class="analysis-columns">
+                    <div>
+                      <h3>支撑与压力</h3>
+                      <ul id="analysis-zones"></ul>
+                    </div>
+                    <div>
+                      <h3>后续操作</h3>
+                      <div class="analysis-action-card">
+                        <strong id="analysis-action-label">区间观察</strong>
+                        <ul id="analysis-action-steps"></ul>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="analysis-summary" id="analysis-summary"></div>
+                </div>
+                </div>
+
+                <div class="technical-rail">
+                <div class="research-watchlist-panel">
+                  <div class="table-head">
+                    <strong>观察列表</strong>
+                    <span id="watchlist-count">0 只</span>
+                  </div>
+                  <div class="watchlist-list" id="stock-watchlist"></div>
+                </div>
+
+                <div class="research-watchlist-panel">
+                  <div class="table-head">
+                    <strong>市场环境筛选池</strong>
+                    <span id="market-screener-summary">成交量前100 / 多头趋势 / 市值>150亿</span>
+                  </div>
+                  <div class="watchlist-list" id="market-screener-list"></div>
+                </div>
+
+                <div class="research-watchlist-panel">
+                  <div class="table-head qmt-head">
+                    <strong>QMT 持仓</strong>
+                    <span id="qmt-position-count">0 只</span>
+                  </div>
+                  <div class="watchlist-list" id="qmt-position-list"></div>
+                </div>
+
+                  <details class="qmt-config-card control-drawer" open>
+                    <summary class="collapsible-summary">
+                      <strong>QMT 配置</strong>
+                      <span>控制与连接</span>
+                    </summary>
+                    <div class="research-action-row config-head-row">
+                      <button id="qmt-load-config-button" type="button">读取配置</button>
+                    </div>
+                    <div class="qmt-config-grid">
+                      <label>
+                        <span>账号</span>
+                        <input id="qmt-account-id" type="text" placeholder="资金账号">
+                      </label>
+                      <label>
+                        <span>账户类型</span>
+                        <input id="qmt-account-type" type="text" value="stock" placeholder="stock">
+                      </label>
+                      <label>
+                        <span>QMT 数据目录</span>
+                        <input id="qmt-userdata-dir" type="text" placeholder="D:\QMT\userdata_mini">
+                      </label>
+                      <label>
+                        <span>Python 路径</span>
+                        <input id="qmt-python-path" type="text" placeholder="C:\Python313\python.exe">
+                      </label>
+                    </div>
+                    <div class="research-action-row">
+                      <button id="qmt-save-config-button" type="button">保存配置</button>
+                      <label class="toggle-label">
+                        <input id="qmt-auto-refresh" type="checkbox">
+                        <span>自动刷新持仓</span>
+                      </label>
+                      <label class="refresh-interval-label">
+                        <span>刷新秒数</span>
+                        <input id="qmt-refresh-interval" type="number" min="10" step="5" value="60">
+                      </label>
+                    </div>
+                  </details>
+
+                  <details class="qmt-config-card control-drawer">
+                    <summary class="collapsible-summary">
+                      <strong>飞书机器人</strong>
+                      <span>推送与提醒</span>
+                    </summary>
+                    <div class="research-action-row config-head-row">
+                      <button id="feishu-load-config-button" type="button">读取配置</button>
+                    </div>
+                    <div class="qmt-config-grid">
+                      <label>
+                        <span>Webhook URL</span>
+                        <input id="feishu-webhook-url" type="text" placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/...">
+                      </label>
+                      <label>
+                        <span>签名 Secret</span>
+                        <input id="feishu-secret" type="password" placeholder="可选">
+                      </label>
+                      <label>
+                        <span>消息关键词</span>
+                        <input id="feishu-keyword" type="text" placeholder="如 策略提醒">
+                      </label>
+                      <label class="toggle-label">
+                        <input id="feishu-enabled" type="checkbox">
+                        <span>启用飞书推送</span>
+                      </label>
+                      <label class="toggle-label">
+                        <input id="feishu-auto-alert-enabled" type="checkbox">
+                        <span>启用异动自动提醒</span>
+                      </label>
+                      <label>
+                        <span>最小提醒级别</span>
+                        <select id="feishu-minimum-severity">
+                          <option value="high">high</option>
+                          <option value="medium">medium</option>
+                        </select>
+                      </label>
+                      <label>
+                        <span>冷却分钟数</span>
+                        <input id="feishu-cooldown-minutes" type="number" min="1" step="1" value="30">
+                      </label>
+                    </div>
+                    <div class="research-action-row">
+                      <button id="feishu-save-config-button" type="button">保存飞书配置</button>
+                      <button id="feishu-test-button" type="button">测试飞书机器人</button>
+                      <button id="feishu-send-report-button" type="button">发送持仓体检报告</button>
+                    </div>
+                  </details>
+
+                  <div class="qmt-summary-card" id="qmt-summary-card">
+                    <strong id="qmt-summary-title">持仓诊断</strong>
+                    <p id="qmt-summary-text">加载 QMT 持仓后，这里会汇总浮盈浮亏、技术动作和风险提示。</p>
+                  </div>
+
+                  <div class="qmt-report-card">
+                    <div class="table-head">
+                      <strong>提醒日志</strong>
+                      <div class="table-head-actions">
+                        <span id="alert-log-summary">暂无提醒日志</span>
+                        <button id="clear-alert-log-button" type="button">清空日志</button>
+                      </div>
+                    </div>
+                    <div class="qmt-report-sections" id="alert-log-items"></div>
+                  </div>
+
+                  <div class="qmt-report-card">
+                    <div class="table-head">
+                      <strong>持仓体检报告</strong>
+                      <button id="qmt-export-button" type="button">导出报告</button>
+                    </div>
+                    <p class="qmt-report-summary" id="qmt-report-summary">暂无 QMT 持仓数据。</p>
+                    <div class="qmt-report-sections" id="qmt-report-sections"></div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="qmt">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">02</p>
+                <h2>QMT持仓</h2>
+                <p>聚焦持仓排序、技术建议、提醒日志和飞书动作，适合盯盘与盘后复核。</p>
+              </div>
+            </div>
+            <div class="qmt-terminal-layout">
+              <div class="research-watchlist-panel">
+                <div class="table-head qmt-head">
+                  <strong>持仓列表</strong>
+                  <span id="qmt-position-count-secondary">0 只</span>
+                </div>
+                <div class="research-action-row qmt-filter-row">
+                  <button class="qmt-filter-chip is-active" type="button" data-qmt-filter="all">全部</button>
+                  <button class="qmt-filter-chip" type="button" data-qmt-filter="high-risk">高风险</button>
+                  <button class="qmt-filter-chip" type="button" data-qmt-filter="profitable">盈利</button>
+                  <button class="qmt-filter-chip" type="button" data-qmt-filter="pending">待处理</button>
+                </div>
+                <div class="watchlist-list" id="qmt-terminal-list"></div>
+              </div>
+              <div class="analysis-detail-panel">
+                <div class="table-head">
+                  <strong id="qmt-terminal-title">持仓终端</strong>
+                  <span id="qmt-terminal-badge">等待加载</span>
+                </div>
+                <div class="analysis-metric-grid">
+                  <div>
+                    <span class="signal-label">持仓股数</span>
+                    <strong id="qmt-terminal-volume">--</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">可用股数</span>
+                    <strong id="qmt-terminal-available">--</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">成本价</span>
+                    <strong id="qmt-terminal-cost">--</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">现价 / 收益率</span>
+                    <strong id="qmt-terminal-profit">--</strong>
+                  </div>
+                </div>
+                <div class="analysis-columns">
+                  <div>
+                    <h3>持仓建议</h3>
+                    <div class="analysis-action-card">
+                      <strong id="qmt-terminal-advice">等待加载</strong>
+                      <ul id="qmt-terminal-notes"></ul>
+                    </div>
+                  </div>
+                  <div>
+                    <h3>提醒上下文</h3>
+                    <ul id="qmt-terminal-alerts"></ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="market" id="regime">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">03</p>
+                <h2>市场环境</h2>
+                <p>保留环境模型，但降级为次级研究模块，不再占据首页主舞台。</p>
+              </div>
+            </div>
+            <div class="secondary-stack">
+              <div class="regime-grid">
+                <div class="controls-panel">
+                  <div class="control-block">
+                    <label for="trend">指数趋势</label>
+                    <output id="trend-output">82</output>
+                    <input id="trend" type="range" min="0" max="100" value="82">
+                  </div>
+                  <div class="control-block">
+                    <label for="turnover">成交活跃</label>
+                    <output id="turnover-output">76</output>
+                    <input id="turnover" type="range" min="0" max="100" value="76">
+                  </div>
+                  <div class="control-block">
+                    <label for="northbound">北向强度</label>
+                    <output id="northbound-output">68</output>
+                    <input id="northbound" type="range" min="0" max="100" value="68">
+                  </div>
+                  <div class="control-block">
+                    <label for="limitBreakout">连板高度</label>
+                    <output id="limitBreakout-output">72</output>
+                    <input id="limitBreakout" type="range" min="0" max="100" value="72">
+                  </div>
+                  <div class="control-block">
+                    <label for="breadth">行业扩散</label>
+                    <output id="breadth-output">74</output>
+                    <input id="breadth" type="range" min="0" max="100" value="74">
+                  </div>
+                  <div class="control-block">
+                    <label for="policy">政策温度</label>
+                    <output id="policy-output">63</output>
+                    <input id="policy" type="range" min="0" max="100" value="63">
+                  </div>
+                </div>
+                <div class="regime-panel">
+                  <div class="meter-shell">
+                    <div class="meter-track">
+                      <div class="meter-fill" id="regime-meter"></div>
+                    </div>
+                    <div class="meter-scale">
+                      <span>防守</span>
+                      <span>均衡</span>
+                      <span>进攻</span>
+                    </div>
+                  </div>
+                  <div class="signal-board">
+                    <div>
+                      <span class="signal-label">状态</span>
+                      <strong id="regime-mode">均衡</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">偏向</span>
+                      <strong id="regime-bias">板块轮动</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">说明</span>
+                      <strong id="regime-note">仓位中性，追求高胜率而不是高频出手。</strong>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="research-watchlist-panel market-screener-panel">
+                <div class="table-head">
+                  <strong>市场环境筛选池</strong>
+                  <span id="market-screener-market-summary">成交量前100 / 多头趋势 / 市值>150亿</span>
+                </div>
+                <p class="candidate-guidance">从高成交额股票里先筛出技术结构更顺、体量更大的标的，点击可直接进入技术分析，或加入观察池。</p>
+                <div class="watchlist-list" id="market-screener-market-list"></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="candidates" id="candidates">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">04</p>
+                <h2>候选池</h2>
+                <p>保留排序模型，但作为次级研究区使用，服务于技术分析而不是反过来。</p>
+              </div>
+            </div>
+            <div class="secondary-stack">
+              <div class="style-switch" id="style-switch"></div>
+              <div class="candidate-grid">
+                <div class="weights-panel" id="weight-controls"></div>
+                <div class="table-panel">
+                  <div class="table-head">
+                    <strong>候选池</strong>
+                    <span id="table-caption">当前模板: 主线趋势</span>
+                  </div>
+                  <p class="candidate-guidance" id="candidate-guidance"></p>
+                  <div class="candidate-table" id="candidate-table"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="risk" id="risk">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">05</p>
+                <h2>仓位风控</h2>
+                <p>仓位建议保留，但收纳为次级页面，避免在首页与技术图谱争夺注意力。</p>
+              </div>
+            </div>
+            <div class="secondary-stack">
+              <div class="risk-grid">
+                <div class="controls-panel">
+                  <div class="control-block">
+                    <label for="capital">账户资金</label>
+                    <input id="capital" type="number" min="10000" step="10000" value="500000">
+                  </div>
+                  <div class="control-block">
+                    <label for="riskPercent">单笔风险 %</label>
+                    <output id="riskPercent-output">1.0</output>
+                    <input id="riskPercent" type="range" min="0.3" max="3" step="0.1" value="1">
+                  </div>
+                  <div class="control-block">
+                    <label for="stopLossPercent">止损幅度 %</label>
+                    <output id="stopLossPercent-output">5.8</output>
+                    <input id="stopLossPercent" type="range" min="2" max="12" step="0.1" value="5.8">
+                  </div>
+                  <div class="control-block">
+                    <label for="conviction">信号级别</label>
+                    <output id="conviction-output">0.82</output>
+                    <input id="conviction" type="range" min="0.4" max="1" step="0.01" value="0.82">
+                  </div>
+                </div>
+                <div class="risk-panel">
+                  <div class="risk-highlight">
+                    <span class="signal-label">当前标的</span>
+                    <strong id="risk-stock-name">沪电股份</strong>
+                    <span id="risk-stock-meta">算力主线 / 32.60 元</span>
+                  </div>
+                  <div class="risk-stat-grid">
+                    <div>
+                      <span class="signal-label">允许亏损</span>
+                      <strong id="risk-max-loss">5,000</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">建议建仓</span>
+                      <strong id="risk-position-value">24.1 万</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">理论股数</span>
+                      <strong id="risk-position-shares">7400</strong>
+                    </div>
+                    <div>
+                      <span class="signal-label">预估损失</span>
+                      <strong id="risk-expected-loss">4,738</strong>
+                    </div>
+                  </div>
+                  <div class="rule-strip">
+                    <p class="risk-protection" id="risk-protection" hidden></p>
+                    <p id="risk-add-rule">突破并放量后可加仓 20%</p>
+                    <p id="risk-reduce-rule">触发止损立刻减仓</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="playbook" id="playbook">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">06</p>
+                <h2>执行清单</h2>
+                <p>留作纪律和复盘页，避免和高频分析动作争抢主界面焦点。</p>
+              </div>
+            </div>
+            <div class="secondary-stack">
+              <div class="playbook-grid">
+                <div class="playbook-panel">
+                  <div class="table-head">
+                    <strong id="playbook-title">进攻剧本</strong>
+                    <span id="playbook-rhythm">今日节奏: 主线加速</span>
+                  </div>
+                  <div class="playbook-columns">
+                    <div>
+                      <h3>行动</h3>
+                      <ul id="playbook-actions"></ul>
+                    </div>
+                    <div>
+                      <h3>回避</h3>
+                      <ul id="playbook-avoid"></ul>
+                    </div>
+                  </div>
+                </div>
+                <div class="checklist-panel">
+                  <div class="table-head">
+                    <strong>纪律清单</strong>
+                    <span id="checklist-score">完成度 0 / 5</span>
+                  </div>
+                  <div class="checklist-list" id="checklist-list"></div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </section>
+      </main>
+    </div>
+
+    <script src="./node_modules/technicalindicators/dist/browser.es6.js"></script>
+    <script src="./node_modules/lightweight-charts/dist/lightweight-charts.standalone.production.js"></script>
+    <script type="module" src="./src/app.js"></script>
+  </body>
+</html>

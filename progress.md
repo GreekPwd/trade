@@ -1,0 +1,106 @@
+# Progress Log
+
+## 2026-05-05
+
+- Recovered project context from `index.html`, `src/`, `tests/`, and prior design/plan docs.
+- Confirmed current tests pass on happy paths.
+- Reproduced a bug in risk sizing: zero capital still yields a board-lot position suggestion.
+- Added two failing tests first, then implemented the minimal fix in `src/model.js`.
+- Wired the protection message into the risk panel UI.
+- Re-ran `npm test`: 5 tests passing.
+- Added another failing test for defensive-market weak setups.
+- Extended `buildPositionPlan()` with a setup-quality protection branch and exposed that state in the candidate panel.
+- Re-ran `npm test`: 6 tests passing.
+- Restarted the local Node server and confirmed it serves the app successfully on `http://127.0.0.1:5173/`.
+- Attempted in-app browser verification twice, but the Codex browser backend was unavailable, so that part remains blocked by environment rather than code.
+- Added `tests/ui-smoke.py` for browser-level verification using Playwright with the system Edge executable.
+- Fixed two incorrect smoke-test assumptions to match the app's actual initial state and candidate-selection flow.
+- Re-ran verification successfully:
+  - `npm test` passed
+  - `python -X utf8 tests/ui-smoke.py` passed
+  - screenshot artifact saved to `assets/ui-smoke.png`
+- Added delivery-focused scripts in `package.json` and wrote `README.md`.
+- Re-ran fresh verification after those changes:
+  - `npm test` passed
+  - `npm run test:ui` passed
+- Installed `lightweight-charts` and `technicalindicators`.
+- Added:
+  - `src/analysis-core.js`
+  - `src/analysis.js`
+  - `src/analysis-browser.js`
+  - chart-backed technical analysis panel in `index.html` and `src/app.js`
+- Resolved static-site integration issues by:
+  - serving `.mjs` content type
+  - switching chart integration to the official standalone build for browser use
+  - fixing generated candle dates to valid ISO dates
+- Re-ran fresh verification:
+  - `npm test` passed with 8 tests
+  - `python -X utf8 tests/ui-smoke.py` passed
+- Added technical-score aggregation and market-mode-sensitive blended ranking.
+- Updated candidate table to show setup label, base score, technical score, and combined priority.
+- Re-ran fresh verification:
+  - `npm test` passed with 9 tests
+  - `python -X utf8 tests/ui-smoke.py` passed
+- Refactored the technical-analysis layout from a flat three-column workspace to:
+  - compact toolbar
+  - primary chart/decision canvas
+  - right-side support rail
+- Kept navigation/workspace panel logic intact while reducing configuration noise on the main screen.
+- Re-ran fresh verification:
+  - `npm test` passed with 49 tests
+  - `python -X utf8 tests/ui-smoke.py` passed
+- Added `/api/stock/trend-candidates` support and browser-side screener loading.
+- Moved stock-analysis actions inline with the search input and enabled debounced auto-analysis.
+- Added screener actions for direct analysis and adding to the watchlist.
+- Stabilized startup behavior by making screener loading asynchronous and keeping silent refresh failures out of the main feedback banner.
+- Re-ran fresh verification:
+  - `npm test` passed with 52 tests
+  - `python -X utf8 tests/ui-smoke.py` passed
+- Added a dedicated screener block to the `市场环境` page while keeping the technical-page side-rail screener entry.
+- Adjusted screener loading to render seeded stock rows first, then enrich them asynchronously.
+- Fixed add-to-watchlist interaction so success feedback is shown immediately even if background analysis hydration later fails.
+- Upgraded screener cards to show:
+  - technical score
+  - trend state
+  - RSI
+  - volume ratio
+  - buy-point summary
+  - bullish-trend evidence
+- Added latest-data refresh handling:
+  - `refresh=1` bypasses the short server-side cache for daily stock data and trend candidates
+  - user-triggered stock analysis, auto-analysis, watchlist import, QMT enrichment, and screener loading request fresh data
+  - technical analysis and screener summaries now show the current refresh timestamp when available
+- Reworked the screener layout:
+  - technical-analysis side rail now uses compact rows to reduce visible area usage
+  - market environment page keeps the full technical-indicator screener with trend evidence and watchlist actions
+- Added `src/market-data-service.js` with:
+  - A-share search parsing
+  - Eastmoney daily kline normalization
+  - import symbol parsing
+  - local app handler for `/api/stock/search` and `/api/stock/daily`
+- Extended technical analysis output with:
+  - support levels
+  - resistance levels
+  - invalidation level
+  - action label and next-step guidance
+- Added browser-side market data client and stock research workflow in `src/app.js`.
+- Updated UI with:
+  - stock search input
+  - import watchlist control
+  - watchlist panel
+  - support/resistance display
+  - action guidance card
+- Added QMT bridge integration skeleton:
+  - `src/qmt-service.js`
+  - `python/qmt_bridge.py`
+  - `/api/qmt/positions`
+  - `QMT 持仓` panel and load button
+- Added QMT portfolio diagnosis view:
+  - cost / last price / float profit / profit rate
+  - risk tag
+  - technical action label
+  - aggregate holding summary card
+- Added position advice rules and priority sorting for QMT holdings
+- Re-ran verification successfully:
+  - `npm test` passed with 17 tests
+  - `npm run test:ui` passed against live local server and real A-share query flow

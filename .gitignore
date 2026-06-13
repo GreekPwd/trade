@@ -1,0 +1,9 @@
+node_modules/
+temp/
+server.log
+server.err.log
+qmt.config.json
+.env
+.env.*
+.omx
+repo

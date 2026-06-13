@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>个人 QMT 量化平台</title>
+    <link rel="stylesheet" href="./styles.css">
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar">
+        <div class="brand">
+          <span class="brand-mark">Q</span>
+          <div>
+            <strong>个人 QMT 量化平台</strong>
+            <small>miniQMT / xtquant bridge ready</small>
+          </div>
+        </div>
+
+        <section class="panel compact">
+          <div class="panel-title">
+            <span>QMT 状态</span>
+            <strong id="qmt-status-code">--</strong>
+          </div>
+          <p id="qmt-status-message">加载中...</p>
+          <dl class="meta-list">
+            <div>
+              <dt>模式</dt>
+              <dd id="qmt-mode">--</dd>
+            </div>
+            <div>
+              <dt>安装目录</dt>
+              <dd id="qmt-install-path">--</dd>
+            </div>
+          </dl>
+        </section>
+
+        <section class="panel compact">
+          <div class="panel-title">
+            <span>账户摘要</span>
+            <strong id="account-mode">mock</strong>
+          </div>
+          <dl class="metric-list">
+            <div>
+              <dt>总资产</dt>
+              <dd id="account-total">--</dd>
+            </div>
+            <div>
+              <dt>现金</dt>
+              <dd id="account-cash">--</dd>
+            </div>
+            <div>
+              <dt>市值</dt>
+              <dd id="account-market-value">--</dd>
+            </div>
+          </dl>
+        </section>
+      </aside>
+
+      <main class="workspace">
+        <header class="topbar">
+          <div>
+            <h1>量化策略驾驶舱</h1>
+            <p>先用 mock 模式完成策略、风控和 QMT 桥接界面，登录后再做真实连接验证。</p>
+          </div>
+          <div class="safety-pill">实盘下单关闭</div>
+        </header>
+
+        <section class="grid">
+          <article class="panel main-panel">
+            <div class="panel-title">
+              <span>技术分析</span>
+              <strong id="analysis-label">--</strong>
+            </div>
+            <form class="stock-search" id="stock-search">
+              <label class="field">
+                <span>输入股票代码或名称</span>
+                <div class="search-row">
+                  <input id="stock-query" type="search" placeholder="例如 002463 / 沪电股份 / 600519" autocomplete="off">
+                  <button type="submit">分析</button>
+                </div>
+              </label>
+              <p class="inline-status" id="analysis-status">使用 mock 行情先验证分析链路。</p>
+              <p class="inline-status market-note" id="market-data-note">行情源加载中...</p>
+            </form>
+            <div class="stock-selector" id="watchlist"></div>
+            <div class="analysis-head">
+              <div>
+                <strong id="analysis-name">--</strong>
+                <small id="analysis-sector">--</small>
+              </div>
+              <div class="score-box">
+                <span>技术分</span>
+                <strong id="technical-score">--</strong>
+              </div>
+            </div>
+            <div class="metrics-grid">
+              <div><span>收盘</span><strong id="latest-close">--</strong></div>
+              <div><span>趋势</span><strong id="trend-state">--</strong></div>
+              <div><span>RSI</span><strong id="rsi">--</strong></div>
+              <div><span>量比</span><strong id="volume-ratio">--</strong></div>
+            </div>
+            <div class="columns">
+              <section>
+                <h2>交易计划</h2>
+                <ul id="trade-plan"></ul>
+              </section>
+              <section>
+                <h2>支撑压力</h2>
+                <ul id="levels"></ul>
+              </section>
+            </div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <span>策略信号</span>
+              <strong id="strategy-action">--</strong>
+            </div>
+            <label class="field">
+              <span>策略模板</span>
+              <select id="strategy-select"></select>
+            </label>
+            <div class="strategy-card">
+              <strong id="strategy-name">--</strong>
+              <p id="strategy-description">--</p>
+            </div>
+            <ul id="strategy-reasons"></ul>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <span>风控闸门</span>
+              <strong>paper only</strong>
+            </div>
+            <label class="field">
+              <span>单标的仓位上限</span>
+              <input id="max-position" type="range" min="0" max="50" value="30">
+              <strong id="max-position-output">30%</strong>
+            </label>
+            <button id="preview-order" type="button">生成纸面委托预览</button>
+            <div class="order-preview" id="order-preview">尚未生成委托预览。</div>
+          </article>
+
+          <article class="panel">
+            <div class="panel-title">
+              <span>QMT 桥接准备</span>
+              <strong>JHJZSP</strong>
+            </div>
+            <dl class="meta-list">
+              <div>
+                <dt>客户端目录</dt>
+                <dd>D:\workspace\JHJZSP\JHJZSP</dd>
+              </div>
+              <div>
+                <dt>后续验证</dt>
+                <dd>登录国泰君弘君智后运行 bridge status</dd>
+              </div>
+            </dl>
+            <p class="muted">真实下单接口已预留，但第一版会强制拒绝 live order。</p>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <script type="module" src="./src/web/app.js"></script>
+  </body>
+</html>

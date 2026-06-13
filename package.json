@@ -1,0 +1,20 @@
+{
+  "name": "a-share-trading-system-site",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.js",
+    "push:github": "powershell -ExecutionPolicy Bypass -File scripts/push-github.ps1",
+    "deploy:aliyun": "python scripts/deploy-aliyun.py",
+    "deploy": "powershell -ExecutionPolicy Bypass -File scripts/deploy-all.ps1",
+    "test": "node --test tests/*.test.js",
+    "test:scripts": "python -m unittest discover -s scripts -p \"*_test.py\"",
+    "test:ui": "python -X utf8 tests/ui-smoke.py",
+    "verify": "npm test && npm run test:scripts && npm run test:ui"
+  },
+  "dependencies": {
+    "lightweight-charts": "^5.2.0",
+    "technicalindicators": "^3.1.0"
+  }
+}
