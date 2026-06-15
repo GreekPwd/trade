@@ -1,3 +1,9 @@
+import {
+  ANALYSIS_POOL_SOURCES,
+  buildPortfolioAnalysisSummary,
+  collectAnalysisPool,
+  renderPortfolioSummaryRows
+} from "./analysis-portfolio.js";
 import { buildTechnicalTradePlan } from "./analysis-browser.js";
 import {
   buildAlertFingerprint,
@@ -15,17 +21,34 @@ import {
   filterQmtPositions
 } from "./qmt-terminal.js";
 import {
+  evaluateStrategySignal,
+  evaluateLivePipeline,
+  fetchBrinsonAttribution,
+  approveRiskOrder,
   fetchDailyStock,
   fetchFeishuConfig,
+  fetchHealth,
+  fetchLiveState,
+  fetchMorningBrief,
   fetchQmtConfig,
   fetchQmtPositions,
+  fetchReviewLifecycle,
+  fetchStrategies,
+  fetchTradeRecords,
   fetchTrendCandidates,
+  fetchWalkForwardReport,
+  evaluateReviewLifecycle as postReviewLifecycleEvaluate,
   importStockListFromFile,
   saveFeishuConfig,
+  saveLiveControl,
   saveQmtConfig,
   sendFeishuMessage,
   searchStocks
 } from "./market-data.js";
+import {
+  buildLiveConsoleView,
+  selectDefaultStrategy
+} from "./live-console-view.js";
 import {
   blendCandidateScore,
   buildPositionPlan,
@@ -41,6 +64,10 @@ import {
   playbooks,
   styleProfiles
 } from "./data.js";
+import {
+  getCandidateQuoteQuery,
+  listCandidateQuoteQueries
+} from "./candidate-refresh.js";
 
 let analysisChart;
 let candleSeries;
@@ -49,7 +76,11 @@ let ema20Series;
 let analysisPriceLines = [];
 let qmtRefreshTimer = null;
 let analyzeDebounceTimer = null;
-const SCREENER_MARKET_CAP_THRESHOLD = 15_000_000_000;
+let lastStrategyOptionKey = "";
+const SCREENER_MARKET_CAP_THRESHOLD = 10_000_000_000;
+const SCREENER_SEED_LIMIT = 40;
+const SCREENER_RESULT_LIMIT = 30;
+const SCREENER_MIN_TECH_SCORE = 60;
 
 function chartApi() {
   if (!globalThis.LightweightCharts) {
@@ -99,6 +130,27 @@ const state = {
   qmtRefreshIntervalSec: 60,
   sentAlertState: new Map(),
   alertLog: [],
+  liveState: null,
+  liveStrategies: { items: [], groups: [] },
+  liveSelectedStrategy: "",
+  liveSignal: null,
+  liveRisk: null,
+  liveMessage: "Live 控制台等待加载。",
+  liveLoading: false,
+  liveOrderAmount: 80000,
+  morningBrief: null,
+  morningMessage: "晨会简报等待生成。",
+  reviewLifecycle: null,
+  reviewBrinson: null,
+  reviewTrades: null,
+  reviewWalkForward: null,
+  reviewMessage: "复盘归因等待加载。",
+  analysisViewMode: "single",
+  analysisPoolSource: "combined",
+  portfolioSummary: null,
+  liveViewMode: "single",
+  livePortfolioResults: [],
+  lastRankedCandidates: [],
   isResearchLoading: false,
   researchMessage: "当前技术分析面板默认展示候选池中的已选个股。",
   checklist: new Set()
@@ -266,6 +318,98 @@ function selectCandidate(name) {
 
 function selectResearchSymbol(symbol) {
   state.selectedResearchSymbol = symbol;
+  state.analysisViewMode = "single";
+}
+
+function getCandidateRecordsForPool(rankedCandidates = []) {
+  return rankedCandidates.map((item) => ({
+    symbol: item.symbol,
+    name: item.name,
+    sector: item.sector,
+    market: item.market || item.sector,
+    price: item.price,
+    candles: item.candles,
+    asOfDate: item.asOfDate,
+    technicalPlan: item.technicalPlan
+  }));
+}
+
+function getAnalysisPool(rankedCandidates = []) {
+  return collectAnalysisPool({
+    researchStocks: state.researchStocks,
+    marketScreenerStocks: state.marketScreenerStocks,
+    qmtPositions: state.qmtPositions,
+    candidateRecords: getCandidateRecordsForPool(rankedCandidates),
+    source: state.analysisPoolSource
+  });
+}
+
+function refreshPortfolioSummary(rankedCandidates = []) {
+  state.portfolioSummary = buildPortfolioAnalysisSummary(getAnalysisPool(rankedCandidates));
+}
+
+async function batchAnalyzePool(source = state.analysisPoolSource, rankedCandidates = []) {
+  const pool = collectAnalysisPool({
+    researchStocks: state.researchStocks,
+    marketScreenerStocks: state.marketScreenerStocks,
+    qmtPositions: state.qmtPositions,
+    candidateRecords: getCandidateRecordsForPool(rankedCandidates),
+    source
+  });
+  const pending = pool.filter((item) => !item.analysis || item.score <= 0 || !item.candles?.length);
+
+  if (!pending.length) {
+    state.analysisViewMode = "portfolio";
+    state.analysisPoolSource = source;
+    refreshPortfolioSummary(rankedCandidates);
+    state.researchMessage = `${ANALYSIS_POOL_SOURCES[source] || "当前池"} 已全部有分析结果，已切换为组合汇总视图。`;
+    render();
+    return;
+  }
+
+  state.isResearchLoading = true;
+  state.researchMessage = `正在批量分析 ${ANALYSIS_POOL_SOURCES[source] || "当前池"} 中的 ${pending.length} 只标的...`;
+  render();
+
+  let loaded = 0;
+
+  for (const item of pending) {
+    try {
+      const payload = await fetchDailyStock(item.symbol || item.name, 160, { forceRefresh: true });
+      const analysis = buildTechnicalTradePlan({
+        name: payload.name,
+        sector: payload.market || "A股个股",
+        candles: payload.candles
+      });
+      const record = buildResearchRecord(payload, analysis);
+
+      state.researchStocks = [
+        ...state.researchStocks.filter((entry) => entry.symbol !== record.symbol),
+        record
+      ];
+
+      if (item.source.includes("screener")) {
+        state.marketScreenerStocks = state.marketScreenerStocks.map((entry) =>
+          entry.symbol === record.symbol
+            ? { ...entry, ...record, analysis, technicalScore: analysis.technicalScore, technicalLabel: analysis.technicalLabel }
+            : entry
+        );
+      }
+
+      loaded += 1;
+    } catch {
+      // Keep going so one bad symbol does not block the batch.
+    }
+  }
+
+  state.analysisViewMode = "portfolio";
+  state.analysisPoolSource = source;
+  refreshPortfolioSummary(rankedCandidates);
+  state.researchMessage = loaded > 0
+    ? `已完成 ${loaded}/${pending.length} 只批量分析，当前为组合汇总视图。点击列表中的个股可切回单股图谱。`
+    : "批量分析未成功，请检查网络或稍后重试。";
+  state.isResearchLoading = false;
+  render();
 }
 
 function scheduleAutoAnalyze(query) {
@@ -312,6 +456,64 @@ function buildRefreshMeta(source) {
 
 function setActiveSection(section) {
   state.activeSection = section;
+
+  if (section === "live" && !(state.liveStrategies.items || []).length) {
+    loadLiveConsole({ silent: true });
+  }
+
+  if (section === "morning" && !state.morningBrief) {
+    loadMorningBrief();
+  }
+
+  if (section === "review" && !state.reviewLifecycle) {
+    loadReviewPanel();
+  }
+}
+
+function renderServerStatusBanner(message = "", tone = "warn") {
+  const banner = document.getElementById("server-status-banner");
+
+  if (!banner) {
+    return;
+  }
+
+  if (!message) {
+    banner.textContent = "";
+    banner.classList.add("is-hidden");
+    banner.removeAttribute("data-tone");
+    return;
+  }
+
+  banner.textContent = message;
+  banner.dataset.tone = tone;
+  banner.classList.remove("is-hidden");
+}
+
+async function ensureServerCapabilities() {
+  try {
+    const health = await fetchHealth();
+    const features = new Set(health.features || []);
+    const missing = ["morning-brief", "review", "strategies"].filter((name) => !features.has(name));
+
+    if (missing.length > 0) {
+      const hint =
+        "当前页面连到旧版 node 服务（缺少晨会/复盘/策略接口）。请关闭所有 node server.js 进程，重新 npm run dev，并用终端打印的端口打开页面。";
+      state.researchMessage = hint;
+      state.liveMessage = hint;
+      state.morningMessage = hint;
+      state.reviewMessage = hint;
+      renderServerStatusBanner(hint, "error");
+      render();
+      return;
+    }
+
+    renderServerStatusBanner("", "ok");
+  } catch (error) {
+    const hint = `无法连接本地 API：${error.message}。请运行 npm run dev 后访问终端显示的 http://127.0.0.1:端口，不要直接打开 index.html。`;
+    state.researchMessage = hint;
+    renderServerStatusBanner(hint, "error");
+    render();
+  }
 }
 
 function setSidebarOpen(open) {
@@ -504,10 +706,10 @@ function renderResearchPanel() {
   watchlistCount.textContent = `${state.researchStocks.length} 只`;
   const screenerRefresh = buildRefreshMeta(state.marketScreenerStocks[0]);
   marketScreenerSummary.textContent = state.marketScreenerStocks.length
-    ? `${state.marketScreenerStocks.length} 只 / ${screenerRefresh}`
+    ? `${state.marketScreenerStocks.length} 只 / 技术分≥${SCREENER_MIN_TECH_SCORE} / ${screenerRefresh}`
     : "成交量前100 / 多头趋势 / 市值>150亿";
   marketScreenerMarketSummary.textContent = state.marketScreenerStocks.length
-    ? `成交量前100 / 多头趋势 / 市值>150亿 / ${state.marketScreenerStocks.length} 只 / ${screenerRefresh}`
+    ? `成交额前100 / 技术分≥${SCREENER_MIN_TECH_SCORE} / 市值>100亿 / ${state.marketScreenerStocks.length} 只 / ${screenerRefresh}`
     : marketScreenerSummary.textContent;
   qmtCount.textContent = `${state.qmtPositions.length} 只`;
   accountIdInput.value = state.qmtConfig.accountId;
@@ -665,6 +867,206 @@ function renderResearchPanel() {
     : "<li>等待持仓数据。</li>";
 }
 
+function renderLiveConsole() {
+  const controls = [
+    "live-status-label",
+    "live-capital-label",
+    "live-pnl-label",
+    "live-max-loss-label",
+    "live-control-badges",
+    "live-dry-run-toggle",
+    "live-pause-buying-toggle",
+    "live-max-daily-loss",
+    "live-message",
+    "live-strategy-select",
+    "live-strategy-meta",
+    "live-order-amount",
+    "live-evaluate-button",
+    "live-selected-symbol",
+    "live-signal-badge",
+    "live-signal-reason",
+    "live-signal-score",
+    "live-risk-card",
+    "live-risk-decision",
+    "live-risk-reason",
+    "live-risk-rules",
+    "live-last-event",
+    "live-last-order",
+    "nav-live-meta"
+  ];
+
+  if (!controls.every((id) => document.getElementById(id))) {
+    return;
+  }
+
+  const liveState = state.liveState || {
+    tradingStatus: "UNKNOWN",
+    capital: 0,
+    todayPnlPercent: 0,
+    control: { dryRun: true, pauseBuying: false, maxDailyLoss: -0.02 },
+    events: [],
+    orders: []
+  };
+  const view = buildLiveConsoleView({
+    liveState,
+    strategies: state.liveStrategies,
+    selectedStrategy: state.liveSelectedStrategy,
+    signal: state.liveSignal,
+    risk: state.liveRisk
+  });
+  const stock = getLiveStockPayload();
+  const strategySelect = document.getElementById("live-strategy-select");
+
+  document.getElementById("live-status-label").textContent = view.statusLabel;
+  document.getElementById("live-capital-label").textContent = view.capitalLabel;
+  document.getElementById("live-pnl-label").textContent = view.pnlLabel;
+  document.getElementById("live-max-loss-label").textContent = view.maxDailyLossLabel;
+  document.getElementById("live-control-badges").innerHTML = view.controlBadges
+    .map((badge) => `<span class="live-badge ${badge.active ? "is-active" : ""}">${badge.label}</span>`)
+    .join("");
+  document.getElementById("live-dry-run-toggle").checked = liveState.control?.dryRun !== false;
+  document.getElementById("live-pause-buying-toggle").checked = Boolean(liveState.control?.pauseBuying);
+  document.getElementById("live-max-daily-loss").value = String(liveState.control?.maxDailyLoss ?? -0.02);
+  document.getElementById("live-message").textContent = state.liveMessage;
+  const optionKey = view.strategyOptions.map((item) => item.name).join("|");
+
+  if (optionKey !== lastStrategyOptionKey) {
+    strategySelect.innerHTML = view.strategyOptions.length
+      ? view.strategyOptions
+        .map((item) => `<option value="${item.name}">${item.label} / ${item.group}</option>`)
+        .join("")
+      : "<option value=\"\">策略加载失败，请刷新状态</option>";
+    lastStrategyOptionKey = optionKey;
+  }
+
+  if (view.selectedStrategy) {
+    strategySelect.value = view.selectedStrategy;
+  }
+
+  document.getElementById("live-strategy-meta").textContent = view.strategyOptions.length
+    ? `已注册 ${view.strategyOptions.length} 个策略`
+    : "策略未加载";
+  document.getElementById("live-order-amount").value = String(state.liveOrderAmount);
+  document.getElementById("live-evaluate-button").disabled = state.liveLoading || !view.selectedStrategy;
+  document.getElementById("live-selected-symbol").textContent = state.liveViewMode === "portfolio"
+    ? `组合模式 / ${state.portfolioSummary?.total || 0} 只`
+    : `${stock.name || stock.symbol} / ${stock.symbol}`;
+  document.getElementById("live-signal-badge").textContent = view.signalBadge;
+  document.getElementById("live-signal-reason").textContent = view.signalReason;
+  document.getElementById("live-signal-score").textContent = `score ${view.signalScore}`;
+  document.getElementById("live-risk-card").setAttribute("data-risk-tone", view.riskTone);
+  document.getElementById("live-risk-decision").textContent = view.riskDecision;
+  document.getElementById("live-risk-reason").textContent = view.riskReason;
+  document.getElementById("live-risk-rules").textContent =
+    view.ruleCount > 0
+      ? `${view.passedRuleCount}/${view.ruleCount} rules passed${view.failedRules.length ? `; failed: ${view.failedRules.join(", ")}` : ""}`
+      : "--";
+  document.getElementById("live-last-event").textContent = view.lastEvent;
+  document.getElementById("live-last-order").textContent = view.lastOrder;
+  document.getElementById("nav-live-meta").textContent =
+    liveState.control?.pauseBuying ? "PAUSED" : liveState.control?.dryRun === false ? "LIVE" : "DRY RUN";
+
+  const livePortfolioPanel = document.getElementById("live-portfolio-results");
+
+  if (livePortfolioPanel) {
+    livePortfolioPanel.hidden = state.liveViewMode !== "portfolio";
+    livePortfolioPanel.innerHTML = state.livePortfolioResults.length
+      ? `<div class="table-head"><strong>组合评估结果</strong><span>${state.livePortfolioResults.length} 只</span></div>
+        <div class="portfolio-table-head"><span>标的</span><span>信号</span><span>风控</span><span>来源</span></div>
+        ${state.livePortfolioResults.map((item) => `
+          <div class="portfolio-row portfolio-row-static">
+            <span class="portfolio-name"><strong>${item.name}</strong><small>${item.symbol}</small></span>
+            <span>${String(item.signal?.side || "wait").toUpperCase()}</span>
+            <span>${item.risk?.decision || "pending"}</span>
+            <span>${item.source || "--"}</span>
+          </div>`).join("")}`
+      : "<p class=\"candidate-guidance\">切换到组合模式并点击「批量评估」查看汇总结果。</p>";
+  }
+
+  const liveScopeToolbar = document.getElementById("live-scope-toolbar");
+
+  if (liveScopeToolbar) {
+    liveScopeToolbar.innerHTML = `
+      <button class="scope-chip ${state.liveViewMode === "single" ? "is-active" : ""}" type="button" data-live-view="single">单股评估</button>
+      <button class="scope-chip ${state.liveViewMode === "portfolio" ? "is-active" : ""}" type="button" data-live-view="portfolio">组合评估</button>
+    `;
+  }
+}
+
+function renderMorningBrief() {
+  const ids = ["morning-message", "morning-sectors", "morning-picks", "morning-risk", "morning-meta"];
+
+  if (!ids.every((id) => document.getElementById(id))) {
+    return;
+  }
+
+  const brief = state.morningBrief;
+
+  document.getElementById("morning-message").textContent = state.morningMessage;
+  document.getElementById("morning-meta").textContent = brief?.generatedAt
+    ? `生成时间 ${new Date(brief.generatedAt).toLocaleString("zh-CN")}`
+    : "尚未生成";
+
+  document.getElementById("morning-sectors").innerHTML = brief?.topSectors?.length
+    ? brief.topSectors.slice(0, 5).map((item) =>
+      `<li><strong>${item.name}</strong> / ${item.phase || item.rotationPhase || "neutral"} / 分数 ${Number(item.score || 0).toFixed(1)}</li>`
+    ).join("")
+    : "<li>暂无板块数据，请先在技术分析页加载筛选池或候选股。</li>";
+
+  document.getElementById("morning-picks").innerHTML = brief?.picks?.length
+    ? brief.picks.slice(0, 12).map((item) =>
+      `<li><strong>${item.name || item.symbol}</strong> / ${item.sector || "A股"} / alpha ${Number(item.alphaScore || 0).toFixed(2)} / ${item.action || "watch"}</li>`
+    ).join("")
+    : "<li>暂无候选池输出。</li>";
+
+  document.getElementById("morning-risk").textContent = brief?.riskBudget
+    ? `总风险 ${(Number(brief.riskBudget.totalRiskBudget || 0) * 100).toFixed(1)}% / 单票 ${(Number(brief.riskBudget.singlePositionRisk || 0) * 100).toFixed(1)}% / 单行业 ${(Number(brief.riskBudget.sectorConcentrationCap || 0) * 100).toFixed(1)}%`
+    : "风险预算等待生成。";
+}
+
+function renderReviewPanel() {
+  const ids = [
+    "review-message",
+    "review-trades",
+    "review-brinson",
+    "review-lifecycle",
+    "review-walk-forward"
+  ];
+
+  if (!ids.every((id) => document.getElementById(id))) {
+    return;
+  }
+
+  const trades = state.reviewTrades;
+  const brinson = state.reviewBrinson;
+  const lifecycle = state.reviewLifecycle;
+  const walkForward = state.reviewWalkForward;
+
+  document.getElementById("review-message").textContent = state.reviewMessage;
+
+  document.getElementById("review-trades").innerHTML = trades?.records?.length
+    ? `<p>共 ${trades.summary.count} 笔 / 买入 ${trades.summary.buyCount} / 卖出 ${trades.summary.sellCount} / 成交额 ${trades.summary.turnover}</p><ul>${trades.records.slice(-8).reverse().map((item) =>
+      `<li>${item.tradeDate} ${item.code} ${item.side} ${item.quantity}@${item.price}</li>`
+    ).join("")}</ul>`
+    : "<p>暂无 live state 订单记录，请先在 Live 控制台完成一次 dry-run 评估。</p>";
+
+  document.getElementById("review-brinson").innerHTML = brinson
+    ? `<p>组合 ${(brinson.portfolioReturn * 100).toFixed(2)}% / 基准 ${(brinson.benchmarkReturn * 100).toFixed(2)}% / 超额 ${(brinson.excessReturn * 100).toFixed(2)}%</p><ul>${brinson.byIndustry.slice(0, 5).map((item) =>
+      `<li>${item.industry}: 配置 ${(item.allocation * 100).toFixed(2)}% / 选股 ${(item.selection * 100).toFixed(2)}%</li>`
+    ).join("")}</ul>`
+    : "<p>Brinson 归因等待加载。</p>";
+
+  document.getElementById("review-lifecycle").innerHTML = lifecycle?.strategies?.length
+    ? `<ul>${lifecycle.strategies.map((item) =>
+      `<li><strong>${item.name}</strong> / ${item.stage} / 资金 ${(item.capitalPct * 100).toFixed(0)}% / WF ${Number(item.kpi?.walkForwardIsOosRatio || 0).toFixed(2)}</li>`
+    ).join("")}</ul>`
+    : "<p>策略生命周期等待加载。</p>";
+
+  document.getElementById("review-walk-forward").innerHTML = walkForward
+    ? `<p>窗口 ${walkForward.windows.length} / IS Sharpe ${walkForward.avgTrainSharpe} / OOS Sharpe ${walkForward.avgTestSharpe} / OOS/IS ${walkForward.isOosRatio} / ${walkForward.verdict}</p>`
+    : "<p>尚未对当前标的运行 Walk-Forward。</p>";
+}
+
 function readQmtConfigFromForm() {
   return {
     accountId: document.getElementById("qmt-account-id").value,
@@ -684,6 +1086,312 @@ function readFeishuConfigFromForm() {
     minimumSeverity: document.getElementById("feishu-minimum-severity").value,
     cooldownMinutes: Number(document.getElementById("feishu-cooldown-minutes").value || 30)
   };
+}
+
+function getLiveStockPayload() {
+  const selectedResearch = state.researchStocks.find((item) => item.symbol === state.selectedResearchSymbol);
+
+  if (selectedResearch) {
+    return {
+      symbol: selectedResearch.symbol,
+      name: selectedResearch.name,
+      sector: selectedResearch.market,
+      candles: selectedResearch.candles
+    };
+  }
+
+  const selectedCandidate = candidates.find((item) => item.name === state.selectedCandidateName) || candidates[0];
+  const liveRecord = state.liveCandidateData.get(selectedCandidate.name);
+  const candles = liveRecord?.candles || candleMap[selectedCandidate.name] || [];
+
+  return {
+    symbol: liveRecord?.symbol || selectedCandidate.symbol || selectedCandidate.name,
+    name: liveRecord?.name || selectedCandidate.name,
+    sector: liveRecord?.market || selectedCandidate.sector,
+    candles
+  };
+}
+
+function getLiveOrderPayload(signal) {
+  const stock = getLiveStockPayload();
+  const candles = stock.candles || [];
+  const latestClose = Number(candles.at(-1)?.close || 0);
+  const amount = Math.max(0, Number(state.liveOrderAmount || 0));
+  const price = latestClose > 0 ? latestClose : Number(candidates[0]?.price || 1);
+  const quantity = Math.floor(amount / price / 100) * 100;
+
+  return {
+    symbol: stock.symbol,
+    side: signal?.side === "sell" ? "sell" : "buy",
+    amount,
+    price,
+    quantity,
+    strategy: state.liveSelectedStrategy
+  };
+}
+
+async function loadLiveConsole(options = {}) {
+  state.liveLoading = true;
+  if (!options.silent) {
+    state.liveMessage = "正在读取 live state 和策略注册表...";
+  }
+  render();
+
+  try {
+    const [liveState, strategies] = await Promise.all([
+      fetchLiveState(),
+      fetchStrategies()
+    ]);
+    state.liveState = liveState;
+    state.liveStrategies = strategies;
+    state.liveSelectedStrategy = state.liveSelectedStrategy || selectDefaultStrategy(strategies.items);
+    state.liveMessage = "Live 控制台已加载。";
+  } catch (error) {
+    state.liveMessage = `Live 控制台加载失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function saveLiveControlState() {
+  state.liveLoading = true;
+  state.liveMessage = "正在保存 CEO 控制参数...";
+  render();
+
+  try {
+    const saved = await saveLiveControl({
+      dryRun: document.getElementById("live-dry-run-toggle").checked,
+      pauseBuying: document.getElementById("live-pause-buying-toggle").checked,
+      maxDailyLoss: Number(document.getElementById("live-max-daily-loss").value || -0.02)
+    });
+    state.liveState = saved;
+    state.liveMessage = "CEO 控制参数已保存。";
+  } catch (error) {
+    state.liveMessage = `保存 CEO 控制失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function evaluateLiveStrategyAndRisk() {
+  const strategy = state.liveSelectedStrategy || selectDefaultStrategy(state.liveStrategies.items);
+
+  if (!strategy) {
+    state.liveMessage = "没有可用策略，请先刷新策略注册表。";
+    render();
+    return;
+  }
+
+  if (state.liveViewMode === "portfolio") {
+    await evaluateLivePortfolio(strategy);
+    return;
+  }
+
+  state.liveLoading = true;
+  state.liveMessage = "正在执行策略评估、Kris 风控审批并写入 live state...";
+  render();
+
+  try {
+    const stock = getLiveStockPayload();
+    const signal = await evaluateStrategySignal(strategy, stock);
+    const order = getLiveOrderPayload(signal);
+    const candles = stock.candles || [];
+    const close = Number(candles.at(-1)?.close || order.price);
+    const result = await evaluateLivePipeline({
+      strategy,
+      stock,
+      order,
+      context: {
+        capital: Number(state.liveState?.capital || state.positionInputs.capital || 0),
+        entryPrice: close,
+        stopLossPrice: close > 0 ? close * 0.94 : 0,
+        maxSingleOrderPercent: 0.2,
+        stock
+      }
+    });
+
+    state.liveState = result.state;
+    state.liveSignal = result.signal;
+    state.liveRisk = result.risk;
+    state.liveMessage = `${stock.name || stock.symbol} 已完成策略评估和风控审批，结果已写入 live state。`;
+  } catch (error) {
+    state.liveMessage = `策略或风控执行失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function evaluateLivePortfolio(strategy) {
+  const pool = getAnalysisPool([]).filter((item) => item.candles?.length);
+
+  if (!pool.length) {
+    state.liveMessage = "当前分析范围内没有可评估标的，请先一键分析并汇总。";
+    render();
+    return;
+  }
+
+  state.liveLoading = true;
+  state.liveMessage = `正在批量评估 ${pool.length} 只标的...`;
+  render();
+
+  const results = [];
+
+  try {
+    for (const item of pool.slice(0, 20)) {
+      const stock = {
+        symbol: item.symbol,
+        name: item.name,
+        sector: item.sector,
+        candles: item.candles
+      };
+      const signal = await evaluateStrategySignal(strategy, stock);
+      const close = Number(item.candles.at(-1)?.close || item.latestClose || 0);
+      const order = {
+        symbol: item.symbol,
+        side: signal?.side === "sell" ? "sell" : "buy",
+        amount: state.liveOrderAmount,
+        price: close,
+        quantity: 0,
+        strategy
+      };
+      const risk = await approveRiskOrder(order, {
+        capital: Number(state.liveState?.capital || state.positionInputs.capital || 0),
+        entryPrice: close,
+        stopLossPrice: close > 0 ? close * 0.94 : 0,
+        maxSingleOrderPercent: 0.2,
+        stock
+      }, state.liveState);
+
+      results.push({
+        symbol: item.symbol,
+        name: item.name,
+        source: item.source,
+        signal,
+        risk
+      });
+    }
+
+    state.livePortfolioResults = results;
+    const approved = results.filter((item) => item.risk?.decision === "approve").length;
+    state.liveMessage = `组合评估完成：${results.length} 只，风控通过 ${approved} 只。`;
+  } catch (error) {
+    state.liveMessage = `组合评估失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function loadMorningBrief() {
+  state.liveLoading = true;
+  state.morningMessage = "正在生成晨会简报...";
+  render();
+
+  try {
+    const combinedPool = collectAnalysisPool({
+      researchStocks: state.researchStocks,
+      marketScreenerStocks: state.marketScreenerStocks,
+      qmtPositions: state.qmtPositions,
+      candidateRecords: [],
+      source: "combined"
+    });
+    const sectors = state.marketScreenerStocks.slice(0, 10).map((item) => ({
+      name: item.name,
+      memberCount: 1,
+      candles: item.candles?.length ? item.candles : candleMap[item.name] || []
+    }));
+    const picks = combinedPool.slice(0, 20).map((item) => ({
+      symbol: item.symbol,
+      name: item.name,
+      sector: item.sector || "A股",
+      candles: item.candles || [],
+      alphaScore: item.score,
+      action: item.actionLabel
+    }));
+
+    state.morningBrief = await fetchMorningBrief({
+      capital: state.positionInputs.capital,
+      marketMode: classifyMarketRegime(state.marketInputs).mode,
+      sectors,
+      candidates: picks
+    });
+    state.morningMessage = `晨会简报已生成，覆盖 ${combinedPool.length} 只标的（含持仓/筛选/观察池）。`;
+  } catch (error) {
+    state.morningMessage = `晨会简报生成失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function loadReviewPanel() {
+  state.liveLoading = true;
+  state.reviewMessage = "正在加载复盘归因数据...";
+  render();
+
+  try {
+    const [lifecycle, brinson, trades] = await Promise.all([
+      fetchReviewLifecycle(),
+      fetchBrinsonAttribution({}),
+      fetchTradeRecords({ source: "live_state" })
+    ]);
+    state.reviewLifecycle = lifecycle;
+    state.reviewBrinson = brinson;
+    state.reviewTrades = trades;
+    state.reviewMessage = "复盘归因面板已加载。";
+  } catch (error) {
+    state.reviewMessage = `复盘归因加载失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function runReviewWalkForward() {
+  const stock = getLiveStockPayload();
+  const candles = stock.candles || [];
+
+  if (candles.length < 80) {
+    state.reviewMessage = "当前标的 K 线不足，无法运行 Walk-Forward。";
+    render();
+    return;
+  }
+
+  state.liveLoading = true;
+  state.reviewMessage = "正在运行 Walk-Forward 过拟合检测...";
+  render();
+
+  try {
+    state.reviewWalkForward = await fetchWalkForwardReport({ candles });
+    state.reviewMessage = `${stock.name || stock.symbol} Walk-Forward 已完成：${state.reviewWalkForward.verdict}`;
+  } catch (error) {
+    state.reviewMessage = `Walk-Forward 失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
+}
+
+async function evaluateReviewLifecycle() {
+  state.liveLoading = true;
+  state.reviewMessage = "正在评估策略生命周期迁移...";
+  render();
+
+  try {
+    const result = await postReviewLifecycleEvaluate({});
+    state.reviewLifecycle = result.registry;
+    state.reviewMessage = result.migrations.length
+      ? `生命周期已更新：${result.migrations.map((item) => `${item.name} ${item.from}->${item.to}`).join("；")}`
+      : "生命周期评估完成，暂无阶段迁移。";
+  } catch (error) {
+    state.reviewMessage = `生命周期评估失败：${error.message}`;
+  } finally {
+    state.liveLoading = false;
+    render();
+  }
 }
 
 function syncQmtAutoRefresh() {
@@ -777,7 +1485,83 @@ function getDataAsOf(source) {
   return source?.asOfDate || source?.candles?.at(-1)?.time || "";
 }
 
-function renderAnalysisPanel(selectedCandidate) {
+function renderAnalysisScopeToolbar(rankedCandidates) {
+  const toolbar = document.getElementById("analysis-scope-toolbar");
+
+  if (!toolbar) {
+    return;
+  }
+
+  refreshPortfolioSummary(rankedCandidates);
+  const summary = state.portfolioSummary;
+  const poolLabel = ANALYSIS_POOL_SOURCES[state.analysisPoolSource] || "全部";
+
+  toolbar.innerHTML = `
+    <div class="scope-toolbar-row">
+      <div class="scope-chip-group">
+        <span class="scope-label">视图</span>
+        <button class="scope-chip ${state.analysisViewMode === "single" ? "is-active" : ""}" type="button" data-analysis-view="single">单股图谱</button>
+        <button class="scope-chip ${state.analysisViewMode === "portfolio" ? "is-active" : ""}" type="button" data-analysis-view="portfolio">组合汇总</button>
+      </div>
+      <div class="scope-chip-group">
+        <span class="scope-label">分析范围</span>
+        ${Object.entries(ANALYSIS_POOL_SOURCES).map(([key, label]) =>
+    `<button class="scope-chip ${state.analysisPoolSource === key ? "is-active" : ""}" type="button" data-analysis-pool="${key}">${label}</button>`
+  ).join("")}
+      </div>
+    </div>
+    <div class="scope-toolbar-actions">
+      <button type="button" data-batch-analyze="${state.analysisPoolSource}">一键分析并汇总（${poolLabel}）</button>
+      <button type="button" data-batch-analyze="combined">分析全部来源</button>
+    </div>
+    <p class="scope-summary">${summary?.headline || "选择分析范围后，可一键批量分析并查看组合汇总。"}</p>
+  `;
+}
+
+function renderPortfolioAnalysisPanel(summary) {
+  const panel = document.getElementById("analysis-portfolio-panel");
+  const chartPanel = document.querySelector(".analysis-chart-panel");
+  const detailPanel = document.querySelector(".analysis-decision-panel");
+
+  if (!panel) {
+    return;
+  }
+
+  const visible = state.analysisViewMode === "portfolio";
+
+  panel.hidden = !visible;
+  if (chartPanel) {
+    chartPanel.hidden = visible;
+  }
+  if (detailPanel) {
+    detailPanel.hidden = visible;
+  }
+
+  if (!visible || !summary) {
+    panel.innerHTML = "";
+    return;
+  }
+
+  panel.innerHTML = `
+    <div class="table-head">
+      <strong>组合分析汇总</strong>
+      <span>${summary.analyzedCount}/${summary.total} 已分析</span>
+    </div>
+    <div class="portfolio-summary-grid">
+      <div class="mini-metric-card"><span>均分</span><strong>${summary.avgScore.toFixed(1)}</strong></div>
+      <div class="mini-metric-card"><span>强势</span><strong>${summary.buckets.strong.length}</strong></div>
+      <div class="mini-metric-card"><span>观察</span><strong>${summary.buckets.watch.length}</strong></div>
+      <div class="mini-metric-card"><span>偏弱</span><strong>${summary.buckets.weak.length}</strong></div>
+    </div>
+    <ul class="portfolio-action-list">${summary.actions.map((item) => `<li>${item}</li>`).join("")}</ul>
+    <div class="portfolio-table-head">
+      <span>标的</span><span>技术分</span><span>趋势</span><span>动作</span>
+    </div>
+    <div class="portfolio-table">${renderPortfolioSummaryRows(summary)}</div>
+  `;
+}
+
+function renderAnalysisPanel(selectedCandidate, rankedCandidates = []) {
   const usingResearch = Boolean(state.selectedResearchSymbol);
   const selectedResearch = usingResearch
     ? state.researchStocks.find((item) => item.symbol === state.selectedResearchSymbol)
@@ -798,6 +1582,16 @@ function renderAnalysisPanel(selectedCandidate) {
     candles
   });
   const asOfDate = getDataAsOf(analysisSource);
+
+  renderAnalysisScopeToolbar(rankedCandidates);
+  renderPortfolioAnalysisPanel(state.portfolioSummary);
+
+  if (state.analysisViewMode === "portfolio") {
+    document.getElementById("analysis-stock-name").textContent = "组合分析汇总";
+    document.getElementById("analysis-asof").textContent =
+      `${ANALYSIS_POOL_SOURCES[state.analysisPoolSource] || "全部"} / ${state.portfolioSummary?.total || 0} 只`;
+    return;
+  }
 
   ensureAnalysisChart();
 
@@ -910,6 +1704,7 @@ function render() {
     };
   });
   const rankedCandidates = rankCandidateSelections(enrichedCandidates, regime.mode);
+  state.lastRankedCandidates = rankedCandidates;
 
   if (!state.selectedCandidateName || !rankedCandidates.some((item) => item.name === state.selectedCandidateName)) {
     state.selectedCandidateName = rankedCandidates[0].name;
@@ -931,6 +1726,9 @@ function render() {
   renderCandidateTable(rankedCandidates, selectedCandidate);
   renderChecklist();
   renderResearchPanel();
+  renderLiveConsole();
+  renderMorningBrief();
+  renderReviewPanel();
 
   document.querySelectorAll(".workspace-tab").forEach((node) => {
     node.classList.toggle("is-active", node.getAttribute("data-section") === state.activeSection);
@@ -958,6 +1756,7 @@ function render() {
   document.getElementById("nav-playbook-meta").textContent = playbook.title;
   document.getElementById("nav-technical-badge").hidden = highPriorityCount <= 0;
   document.getElementById("nav-technical-badge").textContent = String(highPriorityCount);
+  renderLiveConsole();
 
   document.getElementById("regime-mode").textContent = regime.mode;
   document.getElementById("regime-bias").textContent = regime.bias;
@@ -973,14 +1772,30 @@ function render() {
   document.getElementById("risk-stock-name").textContent = selectedCandidate.name;
   document.getElementById("risk-stock-meta").textContent =
     `${selectedCandidate.sector} / ${selectedCandidate.price.toFixed(2)} 元`;
+
+  const riskPortfolioSummary = document.getElementById("risk-portfolio-summary");
+
+  if (riskPortfolioSummary) {
+    refreshPortfolioSummary(rankedCandidates);
+    const summary = state.portfolioSummary;
+
+    if (state.analysisViewMode === "portfolio" && summary?.total) {
+      riskPortfolioSummary.hidden = false;
+      riskPortfolioSummary.textContent =
+        `组合视角：${summary.headline} 当前单股仓位参数仍基于 ${selectedCandidate.name} 作为参考模板。`;
+    } else {
+      riskPortfolioSummary.hidden = true;
+      riskPortfolioSummary.textContent = "";
+    }
+  }
+
+  const protectionNode = document.getElementById("risk-protection");
   document.getElementById("risk-max-loss").textContent = formatNumber(positionPlan.maxLoss);
   document.getElementById("risk-position-value").textContent = formatWan(positionPlan.positionValue);
   document.getElementById("risk-position-shares").textContent = formatNumber(positionPlan.positionShares);
   document.getElementById("risk-expected-loss").textContent = formatNumber(positionPlan.expectedLoss);
   document.getElementById("risk-add-rule").textContent = positionPlan.addOnRule;
   document.getElementById("risk-reduce-rule").textContent = positionPlan.reduceRule;
-
-  const protectionNode = document.getElementById("risk-protection");
   protectionNode.hidden = !positionPlan.isProtected;
   protectionNode.textContent = positionPlan.protectionMessage;
 
@@ -993,7 +1808,7 @@ function render() {
     .map((item) => `<li>${item}</li>`)
     .join("");
 
-  renderAnalysisPanel(selectedCandidate);
+  renderAnalysisPanel(selectedCandidate, rankedCandidates);
 }
 
 async function analyzeSingleStock(query, options = {}) {
@@ -1058,7 +1873,7 @@ async function loadTrendCandidates(options = {}) {
     const payload = await fetchTrendCandidates({ forceRefresh });
     const seedItems = (payload.items || [])
       .filter((item) => Number(item.marketCap) >= SCREENER_MARKET_CAP_THRESHOLD)
-      .slice(0, 12)
+      .slice(0, SCREENER_SEED_LIMIT)
       .map((item) => ({
         ...item,
         market: "A股",
@@ -1103,7 +1918,7 @@ async function loadTrendCandidates(options = {}) {
     }
 
     state.marketScreenerStocks = records
-      .filter((item) => !item.analysis || item.analysis.technicalScore >= 80)
+      .filter((item) => !item.analysis || item.analysis.technicalScore >= SCREENER_MIN_TECH_SCORE)
       .sort((left, right) => {
         const rightScore = right.analysis?.technicalScore ?? right.technicalScore ?? 0;
         const leftScore = left.analysis?.technicalScore ?? left.technicalScore ?? 0;
@@ -1114,7 +1929,7 @@ async function loadTrendCandidates(options = {}) {
 
         return left.turnoverRank - right.turnoverRank;
       })
-      .slice(0, 12);
+      .slice(0, SCREENER_RESULT_LIMIT);
   } catch {
     state.marketScreenerStocks = [];
   }
@@ -1218,6 +2033,7 @@ async function refreshCandidateLiveData(candidateName, options = {}) {
   const silent = Boolean(options.silent);
   const forceRefresh = Boolean(options.forceRefresh);
   const safeName = String(candidateName || "").trim();
+  const query = getCandidateQuoteQuery(safeName, candidates);
 
   if (!safeName || (!forceRefresh && state.liveCandidateData.has(safeName))) {
     return;
@@ -1229,7 +2045,7 @@ async function refreshCandidateLiveData(candidateName, options = {}) {
       render();
     }
 
-    const payload = await fetchDailyStock(safeName, 260, { forceRefresh });
+    const payload = await fetchDailyStock(query, 260, { forceRefresh });
     state.liveCandidateData.set(safeName, {
       symbol: payload.symbol,
       name: payload.name || safeName,
@@ -1254,6 +2070,20 @@ async function refreshCandidateLiveData(candidateName, options = {}) {
       render();
     }
   }
+}
+
+async function refreshDefaultCandidatePool(options = {}) {
+  const forceRefresh = options.forceRefresh !== false;
+  const queries = listCandidateQuoteQueries(candidates);
+
+  for (const item of queries) {
+    await refreshCandidateLiveData(item.name, {
+      silent: true,
+      forceRefresh
+    });
+  }
+
+  render();
 }
 
 function buildResearchRecord(payload, analysis) {
@@ -1598,6 +2428,54 @@ function setupControls() {
     loadQmtPositions();
   });
 
+  document.getElementById("live-refresh-button").addEventListener("click", () => {
+    loadLiveConsole();
+  });
+
+  document.getElementById("live-save-control-button").addEventListener("click", () => {
+    saveLiveControlState();
+  });
+
+  document.getElementById("live-evaluate-button").addEventListener("click", () => {
+    evaluateLiveStrategyAndRisk();
+  });
+
+  document.getElementById("morning-generate-button")?.addEventListener("click", () => {
+    loadMorningBrief();
+  });
+
+  document.getElementById("review-refresh-button")?.addEventListener("click", () => {
+    loadReviewPanel();
+  });
+
+  document.getElementById("review-wf-button")?.addEventListener("click", () => {
+    runReviewWalkForward();
+  });
+
+  document.getElementById("review-lifecycle-button")?.addEventListener("click", () => {
+    evaluateReviewLifecycle();
+  });
+
+  document.getElementById("live-strategy-select").addEventListener("change", (event) => {
+    const nextStrategy = event.target.value;
+
+    if (!nextStrategy) {
+      return;
+    }
+
+    state.liveSelectedStrategy = nextStrategy;
+    state.liveSignal = null;
+    state.liveRisk = null;
+    const label = (state.liveStrategies.items || []).find((item) => item.name === nextStrategy)?.label || nextStrategy;
+    state.liveMessage = `已切换策略：${label}。点击「评估并审批」生成信号。`;
+    render();
+  });
+
+  document.getElementById("live-order-amount").addEventListener("input", (event) => {
+    state.liveOrderAmount = Number(event.target.value || 0);
+    render();
+  });
+
   document.getElementById("qmt-load-config-button").addEventListener("click", () => {
     loadQmtConfigState();
   });
@@ -1673,6 +2551,12 @@ function setupControls() {
     const qmtFilterButton = event.target.closest("[data-qmt-filter]");
     const screenedButton = event.target.closest("[data-screen-symbol]");
     const addWatchButton = event.target.closest("[data-add-watch]");
+    const analysisViewButton = event.target.closest("[data-analysis-view]");
+    const analysisPoolButton = event.target.closest("[data-analysis-pool]");
+    const batchAnalyzeButton = event.target.closest("[data-batch-analyze]");
+    const portfolioSymbolButton = event.target.closest("[data-portfolio-symbol]");
+    const liveViewButton = event.target.closest("[data-live-view]");
+    const marketBatchButton = event.target.closest("[data-market-batch]");
 
     if (styleButton) {
       const style = styleButton.getAttribute("data-style");
@@ -1730,6 +2614,42 @@ function setupControls() {
       addScreenedStockToWatchlist(addWatchButton.getAttribute("data-add-watch"));
     }
 
+    if (analysisViewButton) {
+      state.analysisViewMode = analysisViewButton.getAttribute("data-analysis-view");
+      render();
+    }
+
+    if (analysisPoolButton) {
+      state.analysisPoolSource = analysisPoolButton.getAttribute("data-analysis-pool");
+      refreshPortfolioSummary([]);
+      render();
+    }
+
+    if (batchAnalyzeButton) {
+      batchAnalyzePool(batchAnalyzeButton.getAttribute("data-batch-analyze"), state.lastRankedCandidates);
+    }
+
+    if (portfolioSymbolButton) {
+      selectResearchSymbol(portfolioSymbolButton.getAttribute("data-portfolio-symbol"));
+      state.analysisViewMode = "single";
+      setActiveSection("technical");
+      render();
+    }
+
+    if (liveViewButton) {
+      state.liveViewMode = liveViewButton.getAttribute("data-live-view");
+      const evaluateButton = document.getElementById("live-evaluate-button");
+      if (evaluateButton) {
+        evaluateButton.textContent = state.liveViewMode === "portfolio" ? "批量评估" : "评估并审批";
+      }
+      render();
+    }
+
+    if (marketBatchButton) {
+      state.analysisPoolSource = marketBatchButton.getAttribute("data-market-batch") || "screener";
+      batchAnalyzePool(state.analysisPoolSource, state.lastRankedCandidates);
+    }
+
     const sectionButton = event.target.closest("[data-section]");
     if (sectionButton) {
       setActiveSection(sectionButton.getAttribute("data-section"));
@@ -1762,7 +2682,10 @@ function setupControls() {
 
 setupControls();
 render();
-refreshCandidateLiveData(state.selectedCandidateName);
+ensureServerCapabilities();
+loadLiveConsole({ silent: true });
+loadReviewPanel();
+refreshDefaultCandidatePool({ forceRefresh: true });
 setTimeout(() => {
   loadTrendCandidates();
 }, 0);

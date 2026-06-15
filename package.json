@@ -10,7 +10,7 @@
     "deploy": "powershell -ExecutionPolicy Bypass -File scripts/deploy-all.ps1",
     "test": "node --test tests/*.test.js",
     "test:scripts": "python -m unittest discover -s scripts -p \"*_test.py\"",
-    "test:ui": "python -X utf8 tests/ui-smoke.py",
+    "test:ui": "python -X utf8 tests/ui-smoke.py && python -X utf8 tests/live-console-ui.py",
     "verify": "npm test && npm run test:scripts && npm run test:ui"
   },
   "dependencies": {

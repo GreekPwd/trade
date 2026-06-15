@@ -1,3 +1,31 @@
+import {
+  createLiveStateStore,
+  recordLiveEvaluation,
+  updateLiveControl
+} from "./live-state.js";
+import { brinsonAttribution, brinsonDemoPayload } from "./brinson.js";
+import { createAlertRouter } from "./alert-router.js";
+import { buildQuantStrategyDashboard } from "./quant-strategy.js";
+import { approveRiskOrder } from "./risk-engine.js";
+import {
+  evaluateStrategy,
+  getStrategyGroups,
+  listStrategies
+} from "./strategy-registry.js";
+import {
+  createLifecycleStore,
+  evaluateLifecycle,
+  registerStrategy,
+  summarizeLifecycle,
+  updateStrategyKpi
+} from "./strategy-lifecycle.js";
+import {
+  loadTradeRecordsFromCsv,
+  loadTradeRecordsFromLiveState,
+  summarizeTradeRecords
+} from "./trade-record.js";
+import { walkForwardAnalysis } from "./walk-forward.js";
+
 function normalizeQuery(value) {
   return String(value || "").trim();
 }
@@ -269,6 +297,43 @@ export function parseImportedSymbols(text) {
   return [...new Set(tokens)];
 }
 
+export function parseTencentDailyKlines(payload, stock = {}) {
+  const code = tencentCodeFromQuoteId(stock.quoteId);
+  const rows = payload?.data?.[code]?.qfqday || payload?.data?.[code]?.day;
+
+  if (!Array.isArray(rows) || !rows.length) {
+    throw new Error("No Tencent daily kline data available");
+  }
+
+  const candles = rows
+    .map((row) => ({
+      time: String(row[0] || ""),
+      open: Number(row[1]),
+      close: Number(row[2]),
+      high: Number(row[3]),
+      low: Number(row[4]),
+      volume: Number(row[5])
+    }))
+    .filter((item) =>
+      item.time &&
+      [item.open, item.close, item.high, item.low, item.volume].every((value) => Number.isFinite(value))
+    );
+
+  if (!candles.length) {
+    throw new Error("Unable to parse Tencent daily kline data");
+  }
+
+  return {
+    symbol: String(stock.symbol || code.slice(2)).trim(),
+    name: String(stock.name || stock.symbol || "").trim(),
+    quoteId: String(stock.quoteId || "").trim(),
+    market: String(stock.market || "").trim(),
+    latestClose: candles.at(-1).close,
+    source: "tencent",
+    candles
+  };
+}
+
 function buildSearchUrl(query) {
   const encoded = encodeURIComponent(query);
   return `https://searchapi.eastmoney.com/api/suggest/get?input=${encoded}&type=14&token=D43BF722C8E33BDC906FB84D85E326E8`;
@@ -285,6 +350,21 @@ function buildDailyUrl(quoteId, days = 160) {
   const beg = `${startDate.getUTCFullYear()}${String(startDate.getUTCMonth() + 1).padStart(2, "0")}${String(startDate.getUTCDate()).padStart(2, "0")}`;
 
   return `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(quoteId)}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58&klt=101&fqt=1&beg=${beg}&end=${end}`;
+}
+
+function tencentCodeFromQuoteId(quoteId) {
+  const [market, symbol] = String(quoteId || "").split(".");
+
+  if (!symbol) {
+    return "";
+  }
+
+  return `${market === "1" ? "sh" : "sz"}${symbol}`;
+}
+
+function buildTencentDailyUrl(quoteId, days = 260) {
+  const code = tencentCodeFromQuoteId(quoteId);
+  return `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${encodeURIComponent(`${code},day,,,${days},qfq`)}`;
 }
 
 function buildRealtimeQuoteUrl(quoteId) {
@@ -425,8 +505,17 @@ export function createMarketDataService({ fetchImpl = globalThis.fetch, now = ()
     }
 
     const directCandidate = inferAStockCandidate(safeSymbol);
-    const results = directCandidate ? [] : await searchStocks(safeSymbol);
-    const best = directCandidate || pickBestSearchResult(safeSymbol.toUpperCase(), results);
+    let results = [];
+
+    try {
+      results = await searchStocks(safeSymbol);
+    } catch (error) {
+      if (!directCandidate) {
+        throw error;
+      }
+    }
+
+    const best = pickBestSearchResult(safeSymbol.toUpperCase(), results) || directCandidate;
 
     if (!best) {
       const error = new Error(`Stock "${safeSymbol}" was not found`);
@@ -434,8 +523,16 @@ export function createMarketDataService({ fetchImpl = globalThis.fetch, now = ()
       throw error;
     }
 
-    const payload = await fetchJsonWithRetry(buildDailyUrl(best.quoteId, options.days || 160), fetchImpl);
-    const dailyData = parseDailyKlines(payload, best);
+    let dailyData;
+
+    try {
+      const payload = await fetchJsonWithRetry(buildDailyUrl(best.quoteId, options.days || 160), fetchImpl);
+      dailyData = parseDailyKlines(payload, best);
+    } catch (error) {
+      const fallbackPayload = await fetchJsonWithRetry(buildTencentDailyUrl(best.quoteId, options.days || 260), fetchImpl, 2);
+      dailyData = parseTencentDailyKlines(fallbackPayload, best);
+    }
+
     const quotePayload = await fetchJsonWithRetry(buildRealtimeQuoteUrl(best.quoteId), fetchImpl, 2).catch(() => null);
     const quote = parseRealtimeQuote(quotePayload, {
       ...best,
@@ -494,7 +591,14 @@ function jsonResponse(status, body) {
   };
 }
 
-export function createAppHandler({ marketDataService, qmtService, feishuService, readStaticFile }) {
+export function createAppHandler({
+  marketDataService,
+  qmtService,
+  feishuService,
+  liveStateStore = createLiveStateStore(),
+  lifecycleStore = createLifecycleStore(),
+  readStaticFile
+}) {
   return async function handleRequest({ url }) {
     const requestUrl = new URL(url, "http://127.0.0.1");
     const method = arguments[0]?.method || "GET";
@@ -508,7 +612,15 @@ export function createAppHandler({ marketDataService, qmtService, feishuService,
         return jsonResponse(200, {
           status: "ok",
           service: "a-share-trading-system-site",
-          timestamp: new Date().toISOString()
+          timestamp: new Date().toISOString(),
+          features: [
+            "live-state",
+            "live-evaluate",
+            "strategies",
+            "morning-brief",
+            "review",
+            "quant-dashboard"
+          ]
         });
       }
 
@@ -548,6 +660,261 @@ export function createAppHandler({ marketDataService, qmtService, feishuService,
       if (requestUrl.pathname === "/api/stock/trend-candidates") {
         const result = await marketDataService.getTrendCandidates({ forceRefresh });
         return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/quant/dashboard") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const result = buildQuantStrategyDashboard(payload);
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/live/state") {
+        const result = await liveStateStore.load();
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/live/control") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const result = await liveStateStore.update((state) => updateLiveControl(state, payload));
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/strategies") {
+        return jsonResponse(200, {
+          groups: getStrategyGroups(),
+          items: listStrategies()
+        });
+      }
+
+      if (requestUrl.pathname === "/api/strategy/evaluate") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const result = evaluateStrategy(payload.strategy, payload.stock);
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/risk/approve") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const state = payload.state || await liveStateStore.load();
+        const result = approveRiskOrder({
+          state,
+          order: payload.order,
+          context: payload.context
+        });
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/live/evaluate") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const state = await liveStateStore.load();
+        const signal = evaluateStrategy(payload.strategy, payload.stock || {});
+        const order = payload.order || {};
+        const risk = approveRiskOrder({
+          state,
+          order,
+          context: {
+            ...(payload.context || {}),
+            stock: payload.stock || payload.context?.stock || {}
+          }
+        });
+        const alertRouter = createAlertRouter();
+        const alert = alertRouter.mapRiskDecisionToAlert(risk, signal, payload.stock || {});
+        const event = {
+          level: alert.event.level,
+          title: alert.event.title,
+          message: alert.event.message,
+          source: alert.event.source
+        };
+
+        const nextState = await liveStateStore.update((current) =>
+          recordLiveEvaluation(current, {
+            signal: {
+              ...signal,
+              symbol: payload.stock?.symbol,
+              name: payload.stock?.name
+            },
+            risk,
+            order: risk.decision === "approve" ? order : null,
+            event
+          })
+        );
+
+        return jsonResponse(200, {
+          state: nextState,
+          signal,
+          risk,
+          alert: alert.event
+        });
+      }
+
+      if (requestUrl.pathname === "/api/review/trade_record") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        let records = [];
+
+        if (payload.source === "csv") {
+          records = loadTradeRecordsFromCsv(payload.text || "");
+        } else {
+          const state = payload.state || await liveStateStore.load();
+          records = loadTradeRecordsFromLiveState(state);
+        }
+
+        return jsonResponse(200, {
+          records,
+          summary: summarizeTradeRecords(records)
+        });
+      }
+
+      if (requestUrl.pathname === "/api/review/brinson") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : brinsonDemoPayload();
+        const result = brinsonAttribution(payload);
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/review/walk_forward") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const result = walkForwardAnalysis({
+          candles: payload.candles || [],
+          paramGrid: payload.paramGrid,
+          trainWindow: payload.trainWindow,
+          testWindow: payload.testWindow,
+          riskFree: payload.riskFree
+        });
+        return jsonResponse(200, result);
+      }
+
+      if (requestUrl.pathname === "/api/review/lifecycle") {
+        const registry = await lifecycleStore.load();
+        return jsonResponse(200, summarizeLifecycle(registry));
+      }
+
+      if (requestUrl.pathname === "/api/review/lifecycle/evaluate") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const updated = await lifecycleStore.update((current) => {
+          let next = current;
+
+          if (payload.register?.name) {
+            next = registerStrategy(
+              next,
+              payload.register.name,
+              payload.register.description || "",
+              payload.register.stage || "incubating"
+            );
+          }
+
+          if (payload.kpi?.name) {
+            next = updateStrategyKpi(next, payload.kpi.name, payload.kpi.patch || {});
+          }
+
+          return next;
+        });
+        const evaluated = evaluateLifecycle(updated);
+
+        if (evaluated.migrations.length) {
+          await lifecycleStore.save(evaluated.registry);
+        }
+
+        return jsonResponse(200, {
+          registry: summarizeLifecycle(evaluated.registry),
+          migrations: evaluated.migrations
+        });
+      }
+
+      if (requestUrl.pathname === "/api/morning/brief") {
+        if (method !== "POST") {
+          return jsonResponse(405, {
+            error: {
+              code: "METHOD_NOT_ALLOWED",
+              message: "POST is required"
+            }
+          });
+        }
+
+        const payload = body ? JSON.parse(body) : {};
+        const dashboard = buildQuantStrategyDashboard(payload);
+        return jsonResponse(200, {
+          ...dashboard,
+          generatedAt: new Date().toISOString()
+        });
       }
 
       if (requestUrl.pathname === "/api/qmt/positions") {
@@ -647,6 +1014,15 @@ export function createAppHandler({ marketDataService, qmtService, feishuService,
         }
       }
 
+      if (requestUrl.pathname.startsWith("/api/")) {
+        return jsonResponse(404, {
+          error: {
+            code: "API_NOT_FOUND",
+            message: `Unknown API route: ${requestUrl.pathname}`
+          }
+        });
+      }
+
       return readStaticFile(requestUrl.pathname);
     } catch (error) {
       if (error?.code === "STOCK_NOT_FOUND") {
@@ -685,6 +1061,15 @@ export function createAppHandler({ marketDataService, qmtService, feishuService,
         error?.code === "FEISHU_DISABLED"
       ) {
         return jsonResponse(400, {
+          error: {
+            code: error.code,
+            message: error.message
+          }
+        });
+      }
+
+      if (error?.code === "STRATEGY_NOT_FOUND") {
+        return jsonResponse(404, {
           error: {
             code: error.code,
             message: error.message

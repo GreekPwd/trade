@@ -8,6 +8,9 @@ import {
   createMarketDataService
 } from "./src/market-data-service.js";
 import { createFeishuService } from "./src/feishu-service.js";
+import { createHttpsJsonFetch } from "./src/https-json-fetch.js";
+import { createLiveStateStore } from "./src/live-state.js";
+import { createLifecycleStore } from "./src/strategy-lifecycle.js";
 import { createQmtService } from "./src/qmt-service.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -28,6 +31,31 @@ const MIME = {
   ".jpeg": "image/jpeg",
   ".svg": "image/svg+xml; charset=utf-8"
 };
+
+function readRequestBody(req, maxBytes = 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+
+    req.on("data", (chunk) => {
+      size += chunk.length;
+
+      if (size > maxBytes) {
+        reject(new Error("REQUEST_BODY_TOO_LARGE"));
+        req.destroy();
+        return;
+      }
+
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+
+    req.on("error", reject);
+  });
+}
 
 function safeResolve(requestPath) {
   const decoded = decodeURIComponent(requestPath.split("?")[0]);
@@ -55,9 +83,13 @@ async function readStaticFileResponse(requestPath) {
 }
 
 const appHandler = createAppHandler({
-  marketDataService: createMarketDataService(),
+  marketDataService: createMarketDataService({
+    fetchImpl: createHttpsJsonFetch()
+  }),
   qmtService: createQmtService(),
   feishuService: createFeishuService(),
+  liveStateStore: createLiveStateStore(path.join(__dirname, "temp", "live_state.json")),
+  lifecycleStore: createLifecycleStore(path.join(__dirname, "temp", "strategy_registry.json")),
   readStaticFile: readStaticFileResponse
 });
 
@@ -69,7 +101,14 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    const response = await appHandler({ url: req.url });
+    const body = ["POST", "PUT", "PATCH"].includes(req.method || "")
+      ? await readRequestBody(req)
+      : "";
+    const response = await appHandler({
+      url: req.url,
+      method: req.method,
+      body
+    });
 
     res.writeHead(response.status, response.headers);
     if (typeof response.body === "string" || Buffer.isBuffer(response.body)) {
@@ -111,6 +150,16 @@ function probePort(port) {
   });
 }
 
+async function fetchHealthFeatures(port) {
+  try {
+    const response = await fetch(`http://${HOST}:${port}/api/health`);
+    const payload = await response.json();
+    return Array.isArray(payload.features) ? payload.features : [];
+  } catch {
+    return null;
+  }
+}
+
 async function start() {
   for (let port = START_PORT; port <= MAX_PORT; port += 1) {
     if (await probePort(port)) {
@@ -119,6 +168,20 @@ async function start() {
         console.log(`Server running at http://${HOST}:${port}`);
       });
       return;
+    }
+
+    const features = await fetchHealthFeatures(port);
+    const stale = features !== null && !features.includes("morning-brief");
+
+    if (stale) {
+      // eslint-disable-next-line no-console
+      console.warn(
+        `Port ${port} is occupied by an older server (missing morning-brief/review APIs). ` +
+        `Stop that process or open http://${HOST}:${port + 1} after this server starts.`
+      );
+    } else if (features !== null) {
+      // eslint-disable-next-line no-console
+      console.warn(`Port ${port} is already in use. Trying ${port + 1}...`);
     }
   }
 

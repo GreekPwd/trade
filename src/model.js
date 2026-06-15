@@ -7,6 +7,14 @@ const MARKET_WEIGHTS = {
   policy: 0.12
 };
 
+export {
+  buildQuantStrategyDashboard,
+  calculateFactorScores,
+  classifyRotationPhase,
+  rankSectorsByStrength,
+  sizeRiskBudget
+} from "./quant-strategy.js";
+
 function clampNumber(value, min, max, fallback) {
   const parsed = Number(value);
 

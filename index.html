@@ -8,6 +8,7 @@
     <link rel="stylesheet" href="./styles.css">
   </head>
   <body>
+    <div class="server-status-banner is-hidden" id="server-status-banner" role="alert"></div>
     <div class="app-shell">
       <header class="topbar">
         <div class="topbar-title">
@@ -50,6 +51,27 @@
                 <small id="nav-technical-meta">默认主屏</small>
               </span>
               <span class="workspace-tab-badge" id="nav-technical-badge" hidden>0</span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="live">
+              <span class="workspace-tab-icon">L</span>
+              <span class="workspace-tab-copy">
+                <strong>Live 控制</strong>
+                <small id="nav-live-meta">DRY RUN</small>
+              </span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="morning">
+              <span class="workspace-tab-icon">☀</span>
+              <span class="workspace-tab-copy">
+                <strong>晨会简报</strong>
+                <small id="nav-morning-meta">CASE-D</small>
+              </span>
+            </button>
+            <button class="workspace-tab" type="button" data-section="review">
+              <span class="workspace-tab-icon">◷</span>
+              <span class="workspace-tab-copy">
+                <strong>复盘归因</strong>
+                <small id="nav-review-meta">Brinson/WF</small>
+              </span>
             </button>
             <button class="workspace-tab" type="button" data-section="qmt">
               <span class="workspace-tab-icon">◫</span>
@@ -139,6 +161,8 @@
                   <div class="suggestion-list" id="stock-suggestions"></div>
                 </div>
 
+                <div class="analysis-scope-panel" id="analysis-scope-toolbar"></div>
+
                 <div class="technical-mini-metrics">
                   <div class="mini-metric-card">
                     <span>技术状态</span>
@@ -157,6 +181,7 @@
 
               <div class="technical-layout">
                 <div class="technical-primary">
+                <div class="analysis-portfolio-panel" id="analysis-portfolio-panel" hidden></div>
                 <div class="analysis-chart-panel">
                   <div class="table-head">
                     <strong id="analysis-stock-name">沪电股份 技术图谱</strong>
@@ -354,6 +379,170 @@
             </div>
           </section>
 
+          <section class="workspace-panel" data-panel="live" id="live-console">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">LIVE</p>
+                <h2>Live 控制台</h2>
+                <p>承接课程里的 CEO 控制台、策略注册表和 Kris 风控闸门，用于先做 dry-run 信号和审批闭环。</p>
+              </div>
+            </div>
+            <div class="live-console-grid">
+              <div class="live-control-panel">
+                <div class="table-head">
+                  <strong>运行状态</strong>
+                  <span id="live-status-label">等待加载</span>
+                </div>
+                <div class="live-stat-grid">
+                  <div>
+                    <span class="signal-label">账户资金</span>
+                    <strong id="live-capital-label">--</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">今日盈亏</span>
+                    <strong id="live-pnl-label">--</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">最大日亏</span>
+                    <strong id="live-max-loss-label">--</strong>
+                  </div>
+                </div>
+                <div class="live-badge-row" id="live-control-badges"></div>
+                <div class="live-toggle-row">
+                  <label class="toggle-label">
+                    <input id="live-dry-run-toggle" type="checkbox" checked>
+                    <span>Dry run</span>
+                  </label>
+                  <label class="toggle-label">
+                    <input id="live-pause-buying-toggle" type="checkbox">
+                    <span>Pause buying</span>
+                  </label>
+                  <label class="refresh-interval-label">
+                    <span>Max daily loss</span>
+                    <input id="live-max-daily-loss" type="number" step="0.001" value="-0.02">
+                  </label>
+                </div>
+                <div class="research-action-row">
+                  <button id="live-refresh-button" type="button">刷新状态</button>
+                  <button id="live-save-control-button" type="button">保存控制</button>
+                </div>
+                <p class="live-message" id="live-message">控制台会读取 live state，并把策略和风控结果显示在右侧。</p>
+              </div>
+
+              <div class="live-decision-panel">
+                <div class="table-head">
+                  <strong>策略与风控</strong>
+                  <span id="live-selected-symbol">等待标的</span>
+                </div>
+                <div class="scope-chip-group" id="live-scope-toolbar"></div>
+                <div class="live-strategy-row">
+                  <label>
+                    <span>策略</span>
+                    <select id="live-strategy-select"></select>
+                  </label>
+                  <small id="live-strategy-meta">策略未加载</small>
+                  <label>
+                    <span>订单金额</span>
+                    <input id="live-order-amount" type="number" min="1000" step="1000" value="80000">
+                  </label>
+                  <button id="live-evaluate-button" type="button">评估并审批</button>
+                </div>
+                <div class="live-result-grid">
+                  <div class="live-result-card">
+                    <span class="signal-label">策略信号</span>
+                    <strong id="live-signal-badge">WAIT</strong>
+                    <p id="live-signal-reason">等待策略评估</p>
+                    <small id="live-signal-score">--</small>
+                  </div>
+                  <div class="live-result-card" id="live-risk-card">
+                    <span class="signal-label">Kris 风控</span>
+                    <strong id="live-risk-decision">pending</strong>
+                    <p id="live-risk-reason">等待风控审批</p>
+                    <small id="live-risk-rules">--</small>
+                  </div>
+                </div>
+                <div class="live-feed-grid">
+                  <div>
+                    <span class="signal-label">最近事件</span>
+                    <strong id="live-last-event">no live event</strong>
+                  </div>
+                  <div>
+                    <span class="signal-label">最近订单</span>
+                    <strong id="live-last-order">no live order</strong>
+                  </div>
+                </div>
+                <div class="live-portfolio-panel" id="live-portfolio-results" hidden></div>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="morning" id="morning-brief">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">MORNING</p>
+                <h2>投资晨会简报</h2>
+                <p>对应课程 20260425 CASE-D 与 20260429 morning_brief：板块轮动、多因子候选与风险预算聚合输出。</p>
+              </div>
+            </div>
+            <div class="live-console-grid">
+              <div class="live-control-panel">
+                <div class="table-head">
+                  <strong>板块轮动</strong>
+                  <span id="morning-meta">尚未生成</span>
+                </div>
+                <ul class="analysis-list" id="morning-sectors"></ul>
+                <div class="research-action-row">
+                  <button id="morning-generate-button" type="button">生成晨会简报</button>
+                </div>
+                <p class="live-message" id="morning-message">晨会简报等待生成。</p>
+              </div>
+              <div class="live-decision-panel">
+                <div class="table-head">
+                  <strong>候选与风险预算</strong>
+                </div>
+                <span class="signal-label">多因子候选</span>
+                <ul class="analysis-list" id="morning-picks"></ul>
+                <span class="signal-label">风险预算</span>
+                <p id="morning-risk">风险预算等待生成。</p>
+              </div>
+            </div>
+          </section>
+
+          <section class="workspace-panel" data-panel="review" id="review-panel">
+            <div class="panel-header">
+              <div>
+                <p class="panel-index">REVIEW</p>
+                <h2>复盘归因</h2>
+                <p>对应课程 20260509/20260513：交易记录标准化、Brinson 归因、Walk-Forward 过拟合检测与策略生命周期。</p>
+              </div>
+            </div>
+            <div class="live-console-grid">
+              <div class="live-control-panel">
+                <div class="table-head">
+                  <strong>交易记录 / Brinson</strong>
+                </div>
+                <div id="review-trades"></div>
+                <div id="review-brinson"></div>
+                <div class="research-action-row">
+                  <button id="review-refresh-button" type="button">刷新复盘</button>
+                  <button id="review-wf-button" type="button">Walk-Forward</button>
+                </div>
+                <p class="live-message" id="review-message">复盘归因等待加载。</p>
+              </div>
+              <div class="live-decision-panel">
+                <div class="table-head">
+                  <strong>策略生命周期</strong>
+                </div>
+                <div id="review-lifecycle"></div>
+                <div class="research-action-row">
+                  <button id="review-lifecycle-button" type="button">评估阶段迁移</button>
+                </div>
+                <span class="signal-label">Walk-Forward 结果</span>
+                <div id="review-walk-forward"></div>
+              </div>
+            </div>
+          </section>
+
           <section class="workspace-panel" data-panel="qmt">
             <div class="panel-header">
               <div>
@@ -490,7 +679,12 @@
                   <strong>市场环境筛选池</strong>
                   <span id="market-screener-market-summary">成交量前100 / 多头趋势 / 市值>150亿</span>
                 </div>
-                <p class="candidate-guidance">从高成交额股票里先筛出技术结构更顺、体量更大的标的，点击可直接进入技术分析，或加入观察池。</p>
+                <p class="candidate-guidance">从高成交额股票里筛出技术结构更顺的标的。可一键批量分析并汇总，也可点击单只进入图谱。</p>
+                <div class="scope-toolbar-actions market-scope-actions">
+                  <button type="button" data-market-batch="screener">分析全部筛选池</button>
+                  <button type="button" data-market-batch="qmt">分析全部持仓</button>
+                  <button type="button" data-market-batch="combined">分析全部来源</button>
+                </div>
                 <div class="watchlist-list" id="market-screener-market-list"></div>
               </div>
             </div>
@@ -557,6 +751,7 @@
                     <strong id="risk-stock-name">沪电股份</strong>
                     <span id="risk-stock-meta">算力主线 / 32.60 元</span>
                   </div>
+                  <p class="candidate-guidance" id="risk-portfolio-summary" hidden></p>
                   <div class="risk-stat-grid">
                     <div>
                       <span class="signal-label">允许亏损</span>

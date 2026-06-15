@@ -1,4 +1,4 @@
-import { parseImportedSymbols } from "./market-data-service.js";
+import { parseImportedSymbols } from "./import-symbols.js";
 
 async function readJson(url, options = {}) {
   const response = await fetch(url, {
@@ -10,7 +10,21 @@ async function readJson(url, options = {}) {
     body: options.body
   });
 
-  const payload = await response.json();
+  const text = await response.text();
+  let payload = {};
+
+  if (text) {
+    try {
+      payload = JSON.parse(text);
+    } catch {
+      const hint = response.status === 404
+        ? "接口不存在，请停止旧进程后重新运行 npm run dev，并使用终端打印的端口打开页面。"
+        : `服务器返回非 JSON：${text.slice(0, 120)}`;
+      const error = new Error(hint);
+      error.code = response.status === 404 ? "API_NOT_FOUND" : "INVALID_JSON";
+      throw error;
+    }
+  }
 
   if (!response.ok) {
     const error = new Error(payload?.error?.message || "Request failed");
@@ -19,6 +33,10 @@ async function readJson(url, options = {}) {
   }
 
   return payload;
+}
+
+export async function fetchHealth() {
+  return readJson("/api/health");
 }
 
 export async function searchStocks(query) {
@@ -68,6 +86,85 @@ export async function saveFeishuConfig(config) {
 
 export async function sendFeishuMessage(payload) {
   return readJson("/api/feishu/message", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchLiveState() {
+  return readJson("/api/live/state");
+}
+
+export async function saveLiveControl(patch) {
+  return readJson("/api/live/control", {
+    method: "POST",
+    body: JSON.stringify(patch)
+  });
+}
+
+export async function fetchStrategies() {
+  return readJson("/api/strategies");
+}
+
+export async function evaluateStrategySignal(strategy, stock) {
+  return readJson("/api/strategy/evaluate", {
+    method: "POST",
+    body: JSON.stringify({ strategy, stock })
+  });
+}
+
+export async function approveRiskOrder(order, context, state) {
+  return readJson("/api/risk/approve", {
+    method: "POST",
+    body: JSON.stringify({
+      order,
+      context,
+      ...(state ? { state } : {})
+    })
+  });
+}
+
+export async function evaluateLivePipeline(payload) {
+  return readJson("/api/live/evaluate", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchMorningBrief(payload) {
+  return readJson("/api/morning/brief", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchReviewLifecycle() {
+  return readJson("/api/review/lifecycle");
+}
+
+export async function evaluateReviewLifecycle(payload = {}) {
+  return readJson("/api/review/lifecycle/evaluate", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchBrinsonAttribution(payload) {
+  return readJson("/api/review/brinson", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchTradeRecords(payload = {}) {
+  return readJson("/api/review/trade_record", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function fetchWalkForwardReport(payload) {
+  return readJson("/api/review/walk_forward", {
     method: "POST",
     body: JSON.stringify(payload)
   });
